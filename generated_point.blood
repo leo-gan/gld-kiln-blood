@@ -25,19 +25,52 @@ pub fn Point.from_value(raw: kiln.Value) -> Point fails { kiln.Error } {
     fail kiln.Error.Type
 }
 
+pub fn Point.size_at(value: Point, depth: u64) -> u64 fails { kiln.Error } {
+    if depth >= kiln.MAX_DEPTH { fail kiln.Error.Limit }
+    let size: u64 = 8
+    size = kiln.add_u64(size, 1 + if value.label is .Some(item) { kiln.size_prefixed(item.len(), kiln.DEFAULT_CAP)? } else { 0 })?
+    size
+}
+
+pub fn Point.write_to(mut w: kiln.Writer, value: Point, depth: u64) -> () fails { kiln.Error } {
+    if depth >= kiln.MAX_DEPTH { fail kiln.Error.Limit }
+    w.write_i32(value.x)
+    w.write_i32(value.y)
+    if value.label is .Some(item) { w.write_u8(1); w.write_str(item)? } else { w.write_u8(0) }
+}
+
+pub fn Point.read_from(mut c: kiln.Cursor, depth: u64) -> Point fails { kiln.Error } {
+    if depth >= kiln.MAX_DEPTH { fail kiln.Error.Limit }
+    let f_x = c.read_i32()?
+    let f_y = c.read_i32()?
+    let f_label = if c.read_opt_tag()? { Option.Some<str>(c.read_str()?) } else { Option.None<str> }
+    Point {
+        x: f_x
+        y: f_y
+        label: f_label
+    }
+}
+
+pub fn Point.encode_into(mut w: kiln.Writer, value: Point) -> () fails { kiln.Error } {
+    w.reset()
+    Point.write_to(mut w, value, 0)?
+}
+
 pub fn Point.encode(value: Point) -> Vec<u8> fails { kiln.Error } {
-    let schemas = kiln.Schemas.empty()
-    let id = schemas.parse("struct{x:i32,y:i32,label:opt<str>}")?
-    kiln.encode(schemas, id, Point.to_value(value), kiln.Options {})?
+    let size = Point.size_at(value, 0)?
+    let w = kiln.Writer.with_capacity(kiln.DEFAULT_CAP, size)
+    Point.write_to(mut w, value, 0)?
+    w.buf
 }
 
 pub fn Point.decode(buf: [u8]) -> Point fails { kiln.Error } {
-    let schemas = kiln.Schemas.empty()
-    let id = schemas.parse("struct{x:i32,y:i32,label:opt<str>}")?
-    Point.from_value(kiln.decode(schemas, id, buf, kiln.Options {})?)?
+    let c = kiln.Cursor.new(buf, kiln.Options {})
+    let out = Point.read_from(mut c, 0)?
+    c.finish()?
+    out
 }
 
 pub fn Point.encoded_size(value: Point) -> u64 fails { kiln.Error } {
-    Point.encode(value)?.len()
+    Point.size_at(value, 0)?
 }
 

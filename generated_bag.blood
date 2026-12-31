@@ -24,6 +24,70 @@ fn Bag_tagsPair_from(raw: kiln.Value) -> Vec<Bag_tagsPair> fails { kiln.Error } 
     fail kiln.Error.Type
 }
 
+fn Bag_tagsPair_dict_size(items: Vec<Bag_tagsPair>, depth: u64) -> u64 fails { kiln.Error } {
+    if depth > kiln.MAX_DEPTH { fail kiln.Error.Limit }
+    let n = items.len()
+    if n > kiln.DEFAULT_CAP || n > 4294967295 { fail kiln.Error.Limit }
+    if n != 0 && depth >= kiln.MAX_DEPTH { fail kiln.Error.Limit }
+    let size: u64 = 4
+    for item in items {
+        size = kiln.add_u64(size, kiln.size_prefixed(item.key.len(), kiln.DEFAULT_CAP)?)?
+        size = kiln.add_u64(size, 4)?
+    }
+    size
+}
+
+fn Bag_tagsPair_dict_write(mut w: kiln.Writer, items: Vec<Bag_tagsPair>, depth: u64) -> () fails { kiln.Error } {
+    if depth > kiln.MAX_DEPTH { fail kiln.Error.Limit }
+    let n = items.len()
+    w.write_count(n, depth)?
+    if n == 0 { return }
+    let sorted = true
+    loop (i: u64 = 1) {
+        if i >= n { break }
+        if std.bytes.cmp(items[i - 1].key, items[i].key) == .Greater { sorted = false; break }
+        continue(i + 1)
+    }
+    if sorted {
+        for item in items {
+            w.write_str(item.key)?
+            w.write_i32(item.value)
+        }
+        return
+    }
+    let order = Vec.with_capacity<u64>(n)
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        order.push(i)
+        continue(i + 1)
+    }
+    order.sort_by { a, b =>
+        let ord = std.bytes.cmp(items[a].key, items[b].key)
+        if ord == .Equal { if a < b { .Less } else if a > b { .Greater } else { .Equal } } else { ord }
+    }
+    for idx in order {
+        w.write_str(items[idx].key)?
+        w.write_i32(items[idx].value)
+    }
+}
+
+fn Bag_tagsPair_dict_read(mut c: kiln.Cursor, depth: u64) -> Vec<Bag_tagsPair> fails { kiln.Error } {
+    if depth > kiln.MAX_DEPTH { fail kiln.Error.Limit }
+    let count = c.read_count(4, depth)?
+    let entries = Vec.with_capacity<Bag_tagsPair>(count.to_u64())
+    let prev_at: u64 = 0
+    let prev_len: u64 = 0
+    let have_prev = false
+    loop (i: u32 = 0) {
+        if i >= count { break }
+        let key = c.read_dict_key(mut prev_at, mut prev_len, mut have_prev)?
+        let val = c.read_i32()?
+        entries.push(Bag_tagsPair { key: key, value: val })
+        continue(i + 1)
+    }
+    entries
+}
+
 pub struct Bag {
     pub scores: Vec<i32>
     pub tags: Vec<Bag_tagsPair>
@@ -46,19 +110,50 @@ pub fn Bag.from_value(raw: kiln.Value) -> Bag fails { kiln.Error } {
     fail kiln.Error.Type
 }
 
+pub fn Bag.size_at(value: Bag, depth: u64) -> u64 fails { kiln.Error } {
+    if depth >= kiln.MAX_DEPTH { fail kiln.Error.Limit }
+    let size: u64 = 0
+    size = kiln.add_u64(size, kiln.size_pod_list(value.scores.len(), 4, kiln.DEFAULT_CAP, depth + 1)?)?
+    size = kiln.add_u64(size, Bag_tagsPair_dict_size(value.tags, depth + 1)?)?
+    size
+}
+
+pub fn Bag.write_to(mut w: kiln.Writer, value: Bag, depth: u64) -> () fails { kiln.Error } {
+    if depth >= kiln.MAX_DEPTH { fail kiln.Error.Limit }
+    w.write_i32s(value.scores, depth + 1)?
+    Bag_tagsPair_dict_write(mut w, value.tags, depth + 1)?
+}
+
+pub fn Bag.read_from(mut c: kiln.Cursor, depth: u64) -> Bag fails { kiln.Error } {
+    if depth >= kiln.MAX_DEPTH { fail kiln.Error.Limit }
+    let f_scores = c.read_i32s(depth + 1)?
+    let f_tags = Bag_tagsPair_dict_read(mut c, depth + 1)?
+    Bag {
+        scores: f_scores
+        tags: f_tags
+    }
+}
+
+pub fn Bag.encode_into(mut w: kiln.Writer, value: Bag) -> () fails { kiln.Error } {
+    w.reset()
+    Bag.write_to(mut w, value, 0)?
+}
+
 pub fn Bag.encode(value: Bag) -> Vec<u8> fails { kiln.Error } {
-    let schemas = kiln.Schemas.empty()
-    let id = schemas.parse("struct{scores:list<i32>,tags:dict<str,i32>}")?
-    kiln.encode(schemas, id, Bag.to_value(value), kiln.Options {})?
+    let size = Bag.size_at(value, 0)?
+    let w = kiln.Writer.with_capacity(kiln.DEFAULT_CAP, size)
+    Bag.write_to(mut w, value, 0)?
+    w.buf
 }
 
 pub fn Bag.decode(buf: [u8]) -> Bag fails { kiln.Error } {
-    let schemas = kiln.Schemas.empty()
-    let id = schemas.parse("struct{scores:list<i32>,tags:dict<str,i32>}")?
-    Bag.from_value(kiln.decode(schemas, id, buf, kiln.Options {})?)?
+    let c = kiln.Cursor.new(buf, kiln.Options {})
+    let out = Bag.read_from(mut c, 0)?
+    c.finish()?
+    out
 }
 
 pub fn Bag.encoded_size(value: Bag) -> u64 fails { kiln.Error } {
-    Bag.encode(value)?.len()
+    Bag.size_at(value, 0)?
 }
 

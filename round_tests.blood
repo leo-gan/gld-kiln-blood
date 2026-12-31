@@ -47,3 +47,163 @@ test "generated bag round trip" {
     assert back.tags[1].key == "b"
     assert Bag.encoded_size(value)? == raw.len()
 }
+
+test "generated codecs match dynamic wire and errors" {
+    let schemas = kiln.Schemas.empty()
+    let opts = kiln.Options {}
+
+    // Point parity + encode_into reuse
+    let point_id = schemas.parse("struct{x:i32,y:i32,label:opt<str>}")?
+    let p = Point { x: -7, y: 42, label: .Some("hi") }
+    let p_raw = Point.encode(p)?
+    let p_dyn = kiln.encode(schemas, point_id, Point.to_value(p), opts)?
+    assert std.bytes.eq(p_raw.view_of(), p_dyn.view_of())
+    let w = kiln.Writer.new()
+    Point.encode_into(mut w, p)?
+    assert std.bytes.eq(w.buf.view_of(), p_raw.view_of())
+    let p2 = Point { x: 1, y: 2 }
+    Point.encode_into(mut w, p2)?
+    assert std.bytes.eq(w.buf.view_of(), Point.encode(p2)?.view_of())
+
+    // Message parity
+    let msg_id = schemas.parse("struct{f_bool:bool,f_int32:i32,f_int64:i64,f_float64:f64,f_string:str,f_bool_2:bool,f_int32_2:i32,f_string_2:str,meta:struct{region:str,flag:bool}}")?
+    let msg = make_bench_message()
+    let msg_raw = Message.encode(msg)?
+    let msg_dyn = kiln.encode(schemas, msg_id, Message.to_value(msg), opts)?
+    assert std.bytes.eq(msg_raw.view_of(), msg_dyn.view_of())
+    assert Message.encoded_size(msg)? == msg_raw.len()
+
+    // Bag parity (unsorted and sorted)
+    let bag_id = schemas.parse("struct{scores:list<i32>,tags:dict<str,i32>}")?
+    let bag = Bag {
+        scores: [1, -2, 3, -4, 5]
+        tags: [Bag_tagsPair { key: "z", value: 9 }, Bag_tagsPair { key: "a", value: 1 }, Bag_tagsPair { key: "a", value: 2 }]
+    }
+    let bag_raw = Bag.encode(bag)?
+    let bag_dyn = kiln.encode(schemas, bag_id, Bag.to_value(bag), opts)?
+    assert std.bytes.eq(bag_raw.view_of(), bag_dyn.view_of())
+    assert Bag.encoded_size(bag)? == bag_raw.len()
+
+    // Error parity: TRAILING
+    let trailed = p_raw.clone()
+    trailed.push_byte(0)
+    try {
+        let _ = Point.decode(trailed.view_of())?
+        assert false
+    } catch { e => assert kiln.error_name(e) == "TRAILING" }
+
+    // Error parity: EOF
+    try {
+        let _ = Point.decode(p_raw.view_of()[..4])?
+        assert false
+    } catch { e => assert kiln.error_name(e) == "EOF" }
+
+    // Error parity: invalid bool -> TYPE
+    let bad_bool = msg_raw.clone()
+    bad_bool[0] = 2
+    try {
+        let _ = Message.decode(bad_bool.view_of())?
+        assert false
+    } catch { e => assert kiln.error_name(e) == "TYPE" }
+
+    // Error parity: invalid UTF-8 -> UTF8
+    let bad_utf8 = std.text.from_hex("01000000020000000102000000fffe")?
+    try {
+        let _ = Point.decode(bad_utf8.view_of())?
+        assert false
+    } catch { e => assert kiln.error_name(e) == "UTF8" }
+
+    // Error parity: unsorted dict keys -> TYPE
+    let unsorted_bag = std.text.from_hex("0000000002000000010000006201000000010000006102000000")?
+    try {
+        let _ = Bag.decode(unsorted_bag.view_of())?
+        assert false
+    } catch { e => assert kiln.error_name(e) == "TYPE" }
+}
+
+fn make_bench_message() -> Message {
+    Message {
+        f_bool: true
+        f_int32: -42
+        f_int64: 1234567890123
+        f_float64: 3.141592653589793
+        f_string: "hello world"
+        f_bool_2: false
+        f_int32_2: 99
+        f_string_2: "kiln benchmark"
+        meta: Meta { r#region: "us-west-2", flag: true }
+    }
+}
+
+fn make_bench_bag() -> Bag {
+    let scores: Vec<i32> = []
+    scores.reserve(1000)
+    loop (i: u64 = 0) {
+        if i >= 1000 { break }
+        scores.push(if i % 2 == 0 { i.to_i32() } else { -i.to_i32() })
+        continue(i + 1)
+    }
+    let tags: Vec<Bag_tagsPair> = []
+    tags.reserve(32)
+    loop (i: u64 = 0) {
+        if i >= 32 { break }
+        let key = "t"
+        if i < 10 { key.push("0") }
+        std.text.push_u64(mut key, i)
+        tags.push(Bag_tagsPair { key: key, value: i.to_i32() })
+        continue(i + 1)
+    }
+    Bag { scores: scores, tags: tags }
+}
+
+pub fn bench_gen_message_encode(mut b: std.perf.Bencher) -> u64 {
+    let msg = make_bench_message()
+    let acc: u64 = 0
+    while b.step() {
+        let raw = Message.encode(msg) catch { kiln.Error.Frame | kiln.Error.Limit | kiln.Error.Eof | kiln.Error.Type | kiln.Error.Utf8 | kiln.Error.Trailing | kiln.Error.Schema => return 0 }
+        acc = acc.wrapping_add(raw.len())
+    }
+    acc
+}
+
+pub fn bench_gen_message_decode(mut b: std.perf.Bencher) -> u64 {
+    let raw = Message.encode(make_bench_message()) catch { kiln.Error.Frame | kiln.Error.Limit | kiln.Error.Eof | kiln.Error.Type | kiln.Error.Utf8 | kiln.Error.Trailing | kiln.Error.Schema => return 0 }
+    let view = raw.view_of()
+    let acc: u64 = 0
+    while b.step() {
+        let back = Message.decode(view) catch { kiln.Error.Frame | kiln.Error.Limit | kiln.Error.Eof | kiln.Error.Type | kiln.Error.Utf8 | kiln.Error.Trailing | kiln.Error.Schema => return 0 }
+        acc = acc.wrapping_add(back.f_int64.to_u64())
+    }
+    acc
+}
+
+pub fn bench_gen_message_size(mut b: std.perf.Bencher) -> u64 {
+    let msg = make_bench_message()
+    let acc: u64 = 0
+    while b.step() {
+        let sz = Message.encoded_size(msg) catch { kiln.Error.Frame | kiln.Error.Limit | kiln.Error.Eof | kiln.Error.Type | kiln.Error.Utf8 | kiln.Error.Trailing | kiln.Error.Schema => return 0 }
+        acc = acc.wrapping_add(sz)
+    }
+    acc
+}
+
+pub fn bench_gen_bag_encode(mut b: std.perf.Bencher) -> u64 {
+    let bag = make_bench_bag()
+    let acc: u64 = 0
+    while b.step() {
+        let raw = Bag.encode(bag) catch { kiln.Error.Frame | kiln.Error.Limit | kiln.Error.Eof | kiln.Error.Type | kiln.Error.Utf8 | kiln.Error.Trailing | kiln.Error.Schema => return 0 }
+        acc = acc.wrapping_add(raw.len())
+    }
+    acc
+}
+
+pub fn bench_gen_bag_decode(mut b: std.perf.Bencher) -> u64 {
+    let raw = Bag.encode(make_bench_bag()) catch { kiln.Error.Frame | kiln.Error.Limit | kiln.Error.Eof | kiln.Error.Type | kiln.Error.Utf8 | kiln.Error.Trailing | kiln.Error.Schema => return 0 }
+    let view = raw.view_of()
+    let acc: u64 = 0
+    while b.step() {
+        let back = Bag.decode(view) catch { kiln.Error.Frame | kiln.Error.Limit | kiln.Error.Eof | kiln.Error.Type | kiln.Error.Utf8 | kiln.Error.Trailing | kiln.Error.Schema => return 0 }
+        acc = acc.wrapping_add(back.scores.len())
+    }
+    acc
+}
