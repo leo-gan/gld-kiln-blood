@@ -1,0 +1,204 @@
+namespace kiln
+
+pub struct Options {
+    pub cap: u64 = 16777216
+    pub standalone: bool = true
+    pub check_utf8: bool = true
+    pub check_quant: bool = true
+}
+
+pub struct Writer {
+    pub buf: Vec<u8>
+    pub cap: u64
+    depth: u64
+}
+
+pub fn Writer.new() -> Writer {
+    Writer { buf: [], cap: DEFAULT_CAP, depth: 0 }
+}
+
+pub fn Writer.with_cap(cap: u64) -> Writer {
+    Writer { buf: [], cap: cap, depth: 0 }
+}
+
+/// Drop the length and keep the allocation. The next write overwrites those bytes.
+pub fn Writer.reset(mut w: Writer) {
+    let cap = w.cap
+    w.buf.resize_u8(0, 0)
+    w.cap = cap
+    w.depth = 0
+}
+
+pub struct Cursor {
+    buf: [u8]
+    i: u64
+    cap: u64
+    check_utf8: bool
+    check_quant: bool
+    depth: u64
+}
+
+pub fn Cursor.new(buf: [u8], opts: Options) -> Cursor {
+    Cursor {
+        buf: buf
+        i: 0
+        cap: opts.cap
+        check_utf8: opts.check_utf8
+        check_quant: opts.check_quant
+        depth: 0
+    }
+}
+
+fn remaining(c: Cursor) -> u64 { c.buf.len() - c.i }
+
+fn read_u8(mut c: Cursor) -> u8 fails { Error } {
+    if c.i >= c.buf.len() { fail .Eof }
+    let b = c.buf[c.i]
+    c.i = c.i + 1
+    b
+}
+
+fn read_u16(mut c: Cursor) -> u16 fails { Error } {
+    let b0 = read_u8(mut c)?.to_u16()
+    let b1 = read_u8(mut c)?.to_u16()
+    b0 + b1 * 256
+}
+
+fn read_u32(mut c: Cursor) -> u32 fails { Error } {
+    let b0 = read_u8(mut c)?.to_u32()
+    let b1 = read_u8(mut c)?.to_u32()
+    let b2 = read_u8(mut c)?.to_u32()
+    let b3 = read_u8(mut c)?.to_u32()
+    b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+fn read_u64(mut c: Cursor) -> u64 fails { Error } {
+    let lo = read_u32(mut c)?.to_u64()
+    let hi = read_u32(mut c)?.to_u64()
+    lo + hi * 4294967296
+}
+
+fn read_i8(mut c: Cursor) -> i8 fails { Error } {
+    let u = read_u8(mut c)?
+    if u < 128 { u.to_i8() } else { std.i16.wrapping_sub(u.to_i16(), 256).to_i8() }
+}
+
+fn read_i16(mut c: Cursor) -> i16 fails { Error } {
+    let u = read_u16(mut c)?
+    if u < 32768 { u.to_i16() } else { std.i32.wrapping_sub(u.to_i32(), 65536).to_i16() }
+}
+
+fn read_i32(mut c: Cursor) -> i32 fails { Error } {
+    std.u32.cast_signed(read_u32(mut c)?)
+}
+
+fn read_i64(mut c: Cursor) -> i64 fails { Error } {
+    std.u64.cast_signed(read_u64(mut c)?)
+}
+
+fn read_f32(mut c: Cursor) -> f32 fails { Error } {
+    std.f32.from_bits(read_u32(mut c)?)
+}
+
+fn read_f64(mut c: Cursor) -> f64 fails { Error } {
+    std.f64.from_bits(read_u64(mut c)?)
+}
+
+fn read_bool(mut c: Cursor) -> bool fails { Error } {
+    let b = read_u8(mut c)?
+    if b > 1 { fail .Type }
+    b == 1
+}
+
+fn read_len(mut c: Cursor) -> u32 fails { Error } {
+    let n = read_u32(mut c)?
+    if n.to_u64() > c.cap { fail .Limit }
+    n
+}
+
+fn read_raw(mut c: Cursor, n: u64) -> Vec<u8> fails { Error } {
+    if n > remaining(c) { fail .Eof }
+    let start = c.i
+    c.i = c.i + n
+    let v = Vec.with_capacity_u8(n)
+    v.push_bytes(c.buf[start..c.i])
+    v
+}
+
+fn read_bytes(mut c: Cursor) -> Vec<u8> fails { Error } {
+    let n = read_len(mut c)?
+    read_raw(mut c, n.to_u64())?
+}
+
+fn read_str(mut c: Cursor) -> str fails { Error } {
+    let raw = read_bytes(mut c)?
+    if c.check_utf8 && !std.bytes.is_valid_utf8(raw.view_of()) { fail .Utf8 }
+    std.text.from_utf8_slice(raw.view_of()) catch { _ => fail .Utf8 }
+}
+
+fn list_header(mut c: Cursor, each: u64) -> u32 fails { Error } {
+    let count = read_u32(mut c)?
+    fit(count.to_u64(), each, remaining(c), c.cap)?
+    count
+}
+
+fn write_u8(mut w: Writer, v: u8) { w.buf.push_byte(v) }
+
+fn write_u16(mut w: Writer, v: u16) { w.buf.push_u16_le(v) }
+
+fn write_u32(mut w: Writer, v: u32) { w.buf.push_u32_le(v) }
+
+fn write_u64(mut w: Writer, v: u64) { w.buf.push_u64_le(v) }
+
+fn write_prefixed(mut w: Writer, data: [u8]) -> () fails { Error } {
+    if data.len() > w.cap || data.len() > 4294967295 { fail .Limit }
+    write_u32(mut w, data.len().to_u32())
+    w.buf.push_bytes(data)
+}
+
+fn write_i64_raw(mut w: Writer, n: i64) {
+    write_u64(mut w, std.i64.cast_unsigned(n))
+}
+
+fn write_narrow_i(mut w: Writer, n: i64, bits: u64) -> () fails { Error } {
+    if bits == 8 {
+        if n < -128 || n > 127 { fail .Type }
+        let u = if n < 0 { (n + 256).to_u8() } else { n.to_u8() }
+        write_u8(mut w, u)
+        return
+    }
+    if bits == 16 {
+        if n < -32768 || n > 32767 { fail .Type }
+        let u = if n < 0 { (n + 65536).to_u16() } else { n.to_u16() }
+        write_u16(mut w, u)
+        return
+    }
+    if n < -2147483648 || n > 2147483647 { fail .Type }
+    write_u32(mut w, std.i32.cast_unsigned(n.to_i32()))
+}
+
+fn write_narrow_u(mut w: Writer, n: u64, bits: u64) -> () fails { Error } {
+    if bits == 8 {
+        if n > 255 { fail .Type }
+        write_u8(mut w, n.to_u8())
+        return
+    }
+    if bits == 16 {
+        if n > 65535 { fail .Type }
+        write_u16(mut w, n.to_u16())
+        return
+    }
+    if n > 4294967295 { fail .Type }
+    write_u32(mut w, n.to_u32())
+}
+
+test "scalar bits round trip" {
+    let w = Writer.new()
+    write_narrow_i(mut w, -4, 32)?
+    write_u64(mut w, std.f64.to_bits(-0.0))
+    write_u8(mut w, 1)
+    let c = Cursor.new(w.buf.view_of(), Options {})
+    assert read_i32(mut c)? == -4
+    assert std.f64.to_bits(read_f64(mut c)?) == std.f64.to_bits(-0.0)
+    assert read_bool(mut c)?
+}

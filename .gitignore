@@ -1,0 +1,10 @@
+.blood/
+.env
+.env.*
+!.env.example
+site/
+temp/
+.idea/
+.vscode/
+*.swp
+.DS_Store

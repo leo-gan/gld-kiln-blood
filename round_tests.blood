@@ -1,0 +1,49 @@
+namespace app
+
+test "generated point round trip" {
+    let value = Point { x: 3, y: -1, label: .Some("n") }
+    let raw = Point.encode(value)?
+    let back = Point.decode(raw.view_of())?
+    assert back.x == 3
+    assert back.y == -1
+    if back.label is .Some(text) { assert text == "n" } else { assert false }
+    assert Point.encoded_size(value)? == raw.len()
+    let absent = Point { x: 1, y: 2 }
+    let back2 = Point.decode(Point.encode(absent)?.view_of())?
+    assert back2.label is .None
+}
+
+test "generated message round trip" {
+    let value = Message {
+        f_bool: true
+        f_int32: -2
+        f_int64: 99
+        f_float64: 1.5
+        f_string: "hello"
+        f_bool_2: false
+        f_int32_2: 7
+        f_string_2: "world"
+        meta: Meta { r#region: "us", flag: true }
+    }
+    let raw = Message.encode(value)?
+    let back = Message.decode(raw.view_of())?
+    assert back.f_string == "hello"
+    assert back.meta.r#region == "us"
+    assert back.meta.flag
+    assert Message.encoded_size(value)? == raw.len()
+}
+
+test "generated bag round trip" {
+    let value = Bag {
+        scores: [3, -1, 8]
+        tags: [Bag_tagsPair { key: "b", value: 2 }, Bag_tagsPair { key: "a", value: 1 }]
+    }
+    let raw = Bag.encode(value)?
+    let back = Bag.decode(raw.view_of())?
+    assert back.scores.len() == 3
+    assert back.scores[1] == -1
+    assert back.tags[0].key == "a"
+    assert back.tags[0].value == 1
+    assert back.tags[1].key == "b"
+    assert Bag.encoded_size(value)? == raw.len()
+}

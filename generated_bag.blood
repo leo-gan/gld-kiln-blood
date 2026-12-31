@@ -1,0 +1,64 @@
+namespace app
+
+pub struct Bag_tagsPair {
+    pub key: str
+    pub value: i32
+}
+
+fn Bag_tagsPair_dict(items: Vec<Bag_tagsPair>) -> kiln.Value fails { kiln.Error } {
+    let entries: Vec<kiln.DictEntry> = []
+    for item in items {
+        entries.push(kiln.DictEntry { key: item.key.clone(), value: kiln.Value.Int { value: item.value.to_i64() } })
+    }
+    kiln.Value.Dict { items: entries }
+}
+
+fn Bag_tagsPair_from(value: kiln.Value) -> Vec<Bag_tagsPair> fails { kiln.Error } {
+    if value is .Dict { items } {
+        let entries: Vec<Bag_tagsPair> = []
+        for entry in items {
+            entries.push(Bag_tagsPair { key: entry.key.clone(), value: { let raw = entry.value; if raw is .Int { value } { value.to_i32() } else { fail kiln.Error.Type } } })
+        }
+        return entries
+    }
+    fail kiln.Error.Type
+}
+
+pub struct Bag {
+    pub scores: Vec<i32>
+    pub tags: Vec<Bag_tagsPair>
+}
+
+pub fn Bag.to_value(value: Bag) -> kiln.Value fails { kiln.Error } {
+    let fields: Vec<kiln.FieldValue> = []
+    fields.push(kiln.FieldValue { name: "scores", value: kiln.Value.I32s { items: value.scores.clone() } })
+    fields.push(kiln.FieldValue { name: "tags", value: Bag_tagsPair_dict(value.tags)? })
+    kiln.Value.Structure { fields: fields }
+}
+
+pub fn Bag.from_value(value: kiln.Value) -> Bag fails { kiln.Error } {
+    if value is .Structure { fields } {
+        return Bag {
+            scores: { let raw = kiln.take_field(fields, "scores")?; if raw is .I32s { items } { items.clone() } else { fail kiln.Error.Type } }
+            tags: Bag_tagsPair_from(kiln.take_field(fields, "tags")?)?
+        }
+    }
+    fail kiln.Error.Type
+}
+
+pub fn Bag.encode(value: Bag) -> Vec<u8> fails { kiln.Error } {
+    let schemas = kiln.Schemas.empty()
+    let id = schemas.parse("struct{scores:list<i32>,tags:dict<str,i32>}")?
+    kiln.encode(schemas, id, Bag.to_value(value)?, kiln.Options {})?
+}
+
+pub fn Bag.decode(buf: [u8]) -> Bag fails { kiln.Error } {
+    let schemas = kiln.Schemas.empty()
+    let id = schemas.parse("struct{scores:list<i32>,tags:dict<str,i32>}")?
+    Bag.from_value(kiln.decode(schemas, id, buf, kiln.Options {})?)?
+}
+
+pub fn Bag.encoded_size(value: Bag) -> u64 fails { kiln.Error } {
+    Bag.encode(value)?.len()
+}
+

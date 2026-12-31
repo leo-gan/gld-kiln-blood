@@ -1,0 +1,43 @@
+namespace app
+
+pub struct Point {
+    pub x: i32
+    pub y: i32
+    pub label: Option<str> = .None
+}
+
+pub fn Point.to_value(value: Point) -> kiln.Value fails { kiln.Error } {
+    let fields: Vec<kiln.FieldValue> = []
+    fields.push(kiln.FieldValue { name: "x", value: kiln.Value.Int { value: value.x.to_i64() } })
+    fields.push(kiln.FieldValue { name: "y", value: kiln.Value.Int { value: value.y.to_i64() } })
+    fields.push(kiln.FieldValue { name: "label", value: if value.label is .Some(item) { kiln.Value.Str { text: item.clone() } } else { kiln.Value.None } })
+    kiln.Value.Structure { fields: fields }
+}
+
+pub fn Point.from_value(value: kiln.Value) -> Point fails { kiln.Error } {
+    if value is .Structure { fields } {
+        return Point {
+            x: { let raw = kiln.take_field(fields, "x")?; if raw is .Int { value } { value.to_i32() } else { fail kiln.Error.Type } }
+            y: { let raw = kiln.take_field(fields, "y")?; if raw is .Int { value } { value.to_i32() } else { fail kiln.Error.Type } }
+            label: { let raw = kiln.take_field(fields, "label")?; if raw is .None { .None } else { .Some({ let raw = raw; if raw is .Str { text } { text.clone() } else { fail kiln.Error.Type } }) } }
+        }
+    }
+    fail kiln.Error.Type
+}
+
+pub fn Point.encode(value: Point) -> Vec<u8> fails { kiln.Error } {
+    let schemas = kiln.Schemas.empty()
+    let id = schemas.parse("struct{x:i32,y:i32,label:opt<str>}")?
+    kiln.encode(schemas, id, Point.to_value(value)?, kiln.Options {})?
+}
+
+pub fn Point.decode(buf: [u8]) -> Point fails { kiln.Error } {
+    let schemas = kiln.Schemas.empty()
+    let id = schemas.parse("struct{x:i32,y:i32,label:opt<str>}")?
+    Point.from_value(kiln.decode(schemas, id, buf, kiln.Options {})?)?
+}
+
+pub fn Point.encoded_size(value: Point) -> u64 fails { kiln.Error } {
+    Point.encode(value)?.len()
+}
+
