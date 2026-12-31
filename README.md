@@ -19,7 +19,7 @@ Documentation: [Why Kiln](https://leo-gan.github.io/gld-kiln-blood/why-kiln/),
 Blood has no central package registry. Add the git tag:
 
 ```bash
-blood pkg add github:leo-gan/gld-kiln-blood@v0.2.0
+blood pkg add github:leo-gan/gld-kiln-blood@v0.3.0
 ```
 
 The import name is `kiln`. The compiler pin for this library is Blood 0.0.28. The package asks for no host capabilities, so a program can encode and decode without granting filesystem or network access.

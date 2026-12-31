@@ -3,7 +3,7 @@
 Blood 0.0.28. The package pins that compiler.
 
 ```bash
-blood pkg add github:leo-gan/gld-kiln-blood@v0.2.0
+blood pkg add github:leo-gan/gld-kiln-blood@v0.3.0
 ```
 
 The import name is `kiln`. Encode and decode need no host capabilities.
