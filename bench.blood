@@ -1,0 +1,24 @@
+namespace kiln
+
+test "large odd f32 list round trip" {
+    let n: u64 = 100003
+    let items: Vec<f32> = []
+    items.reserve(n)
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        items.push(if i % 2 == 0 { 1.0 } else { -2.0 })
+        continue(i + 1)
+    }
+    let schemas = Schemas.empty()
+    let id = schemas.parse("list<f32>")?
+    let raw = encode(schemas, id, Value.F32s { items: items }, Options {})?
+    let back = decode(schemas, id, raw.view_of(), Options {})?
+    if back is .F32s { items: got } {
+        assert got.len() == n
+        assert got[0] == 1.0
+        assert got[1] == -2.0
+        assert got[n - 1] == 1.0
+    } else { assert false }
+    let again = encode(schemas, id, back, Options {})?
+    assert std.bytes.eq(raw.view_of(), again.view_of())
+}

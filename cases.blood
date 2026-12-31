@@ -68,7 +68,7 @@ fn num_text(v: std.json.Value) -> Option<str> {
 }
 
 fn parse_f64_text(text: str) -> Option<f64> {
-    try { .Some(std.num.parse_f64(text)?) } catch { _ => .None }
+    try { .Some(std.num.parse_f64(text)?) } catch { std.Malformed { .. } => .None }
 }
 
 fn same_u64(v: std.json.Value, n: u64) -> bool {
@@ -76,7 +76,7 @@ fn same_u64(v: std.json.Value, n: u64) -> bool {
         .Some(t) => t
         .None => return false
     }
-    let as_u = std.text.parse_u64(text) catch { _ => return false }
+    let as_u = std.text.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => return false }
     as_u == n
 }
 
@@ -106,7 +106,7 @@ fn same_number(got: Value, want: std.json.Value) -> bool {
         }
         return same_float(got, n)
     }
-    let n = std.text.parse_i64(text) catch { _ => return false }
+    let n = std.text.parse_i64(text) catch { std.Malformed { .. } | std.Overflow { .. } => return false }
     match got {
         .Int { value } => value == n
         .Uint { value } => value.to_i64() == n
@@ -333,7 +333,8 @@ fn one_case(case: std.json.Value) -> () needs { std.sys.Stdio } fails { Error } 
     let schema_v = match json_field(case, "schema") { .Some(v) => v, .None => fail .Schema }
     let framed = match json_str(schema_v) { .Some(text) => text == "frame", .None => false }
     let id_schema = schema_from_case(mut s, schema_v)?
-    let raw = std.text.from_hex(require_str(json_field(case, "input"))?) catch { _ => fail .Schema }
+    let hex = require_str(json_field(case, "input"))?
+    let raw = std.text.from_hex(hex) catch { std.Malformed { .. } => fail .Schema }
     let expect = require_str(json_field(case, "expect"))?
     let opts = Options {}
     if expect == "reject" {

@@ -12,4 +12,4 @@ The normative text is [Kiln wire v2](https://leo-gan.github.io/gld-kiln/spec/). 
 | Errors | `Frame`, `Limit`, `Eof`, `Type`, `Utf8`, `Trailing`, or `Schema`. `error_name` returns the specification token |
 | Package | package `kiln`, generator `gld-kilngen-blood`, Blood 0.0.28, MIT |
 
-`Options.check_utf8 = false` still rejects a string that is not UTF-8, because a Blood `str` holds UTF-8. The flag skips the explicit scan and then asks the text converter, which reports `Utf8` on a bad sequence. A length past the buffer is still `Eof` or `Limit`.
+`Options.check_utf8 = false` replaces an invalid UTF-8 sequence with U+FFFD and does not return `Utf8`. The default checks names, layouts, and strings and returns `Utf8`. Dict order compares the key bytes on the wire, including when the returned string has replaced those bytes. A length past the buffer is still `Eof` or `Limit`.

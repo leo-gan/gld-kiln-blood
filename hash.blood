@@ -72,6 +72,12 @@ pub fn type_hash(s: Schemas, id: u32) -> u64 fails { Error } {
     hash_node(s, FNV_OFFSET, id)?
 }
 
+test "point hash" {
+    let s = Schemas.empty()
+    let id = s.parse("struct{x:i32,y:i32}")?
+    assert type_hash(s, id)? == 0xe66ac0386103c72f
+}
+
 test "tensors frame hash" {
     let s = Schemas.empty()
     let id = s.parse("struct{id:i64,batch:tensors}")?

@@ -6,6 +6,7 @@ const DESC_LEN: u64 = 128
 const OPAQUE_MIN: u16 = 4096
 const OPAQUE_MAX: u16 = 32767
 
+@derive(Copy)
 struct Header {
     flags: u8
     count: u32
@@ -19,26 +20,32 @@ struct Header {
 
 fn u16_at(buf: [u8], i: u64) -> u16 fails { Error } {
     if i + 2 > buf.len() { fail .Eof }
-    buf[i].to_u16() + buf[i + 1].to_u16() * 256
+    std.bytes.load_u16_le(buf, i)
 }
 
 fn u32_at(buf: [u8], i: u64) -> u32 fails { Error } {
     if i + 4 > buf.len() { fail .Eof }
-    buf[i].to_u32() + buf[i + 1].to_u32() * 256 + buf[i + 2].to_u32() * 65536 + buf[i + 3].to_u32() * 16777216
+    std.bytes.load_u32_le(buf, i)
 }
 
 fn u64_at(buf: [u8], i: u64) -> u64 fails { Error } {
-    let lo = u32_at(buf, i)?.to_u64()
-    let hi = u32_at(buf, i + 4)?.to_u64()
-    lo + hi * 4294967296
+    if i + 8 > buf.len() { fail .Eof }
+    std.bytes.load_u64_le(buf, i)
 }
 
 fn all_zero(buf: [u8], from: u64, to: u64) -> bool {
     loop (i: u64 = from) {
-        if i >= to { break true }
-        if buf[i] != 0 { break false }
-        continue(i + 1)
+        if i + 8 > to {
+            loop (j: u64 = i) {
+                if j >= to { return true }
+                if buf[j] != 0 { return false }
+                continue(j + 1)
+            }
+        }
+        if load_u64(buf, i) != 0 { return false }
+        continue(i + 8)
     }
+    true
 }
 
 fn read_header(buf: [u8], cap: u64) -> Header fails { Error } {
@@ -167,15 +174,19 @@ fn names_and_layouts(buf: [u8], info: Header, utf8: bool) -> () fails { Error } 
             if name_off != 65535 { fail .Type }
         } else {
             if name_off == 65535 { fail .Type }
-            let name = slice_copy(buf, heap_at + name_off.to_u64(), name_len.to_u64())?
-            if utf8 && !std.bytes.is_valid_utf8(name.view_of()) { fail .Utf8 }
+            let name_at = add_u64(heap_at, name_off.to_u64())?
+            let name_end = add_u64(name_at, name_len.to_u64())?
+            if name_end > buf.len() { fail .Type }
+            if utf8 && !std.bytes.is_valid_utf8(buf[name_at..name_end]) { fail .Utf8 }
             loop (prev: u64 = 0) {
                 if prev >= index { break }
                 let older = desc_at(prev)
                 let older_len = u16_at(buf, older + 6)?
                 if older_len != 0 {
-                    let prev_name = slice_copy(buf, heap_at + u16_at(buf, older + 4)?.to_u64(), older_len.to_u64())?
-                    if std.bytes.eq(name.view_of(), prev_name.view_of()) { fail .Type }
+                    let prev_at = add_u64(heap_at, u16_at(buf, older + 4)?.to_u64())?
+                    let prev_end = add_u64(prev_at, older_len.to_u64())?
+                    if prev_end > buf.len() { fail .Type }
+                    if std.bytes.eq(buf[name_at..name_end], buf[prev_at..prev_end]) { fail .Type }
                 }
                 continue(prev + 1)
             }
@@ -186,8 +197,10 @@ fn names_and_layouts(buf: [u8], info: Header, utf8: bool) -> () fails { Error } 
             if layout_off != 65535 { fail .Type }
         } else {
             if layout_off == 65535 { fail .Type }
-            let layout = slice_copy(buf, heap_at + layout_off.to_u64(), layout_len.to_u64())?
-            if utf8 && !std.bytes.is_valid_utf8(layout.view_of()) { fail .Utf8 }
+            let layout_at = add_u64(heap_at, layout_off.to_u64())?
+            let layout_end = add_u64(layout_at, layout_len.to_u64())?
+            if layout_end > buf.len() { fail .Type }
+            if utf8 && !std.bytes.is_valid_utf8(buf[layout_at..layout_end]) { fail .Utf8 }
         }
         continue(index + 1)
     }
@@ -323,13 +336,20 @@ fn quants(buf: [u8], info: Header) -> () fails { Error } {
     }
 }
 
-fn text_at(buf: [u8], heap_at: u64, off: u16, len: u16) -> str fails { Error } {
+fn text_at(buf: [u8], heap_at: u64, off: u16, len: u16, check_utf8: bool) -> str fails { Error } {
     if len == 0 { return "" }
-    let raw = slice_copy(buf, heap_at + off.to_u64(), len.to_u64())?
-    std.text.from_utf8_slice(raw.view_of()) catch { _ => fail .Utf8 }
+    let start = add_u64(heap_at, off.to_u64())?
+    let end = add_u64(start, len.to_u64())?
+    if end > buf.len() { fail .Type }
+    let slice = buf[start..end]
+    if !check_utf8 { return std.text.from_utf8_lossy(slice) }
+    let raw = Vec.with_capacity_u8(len.to_u64())
+    raw.push_bytes(slice)
+    let bytes = std.bytes.Bytes.from_vec(move raw)
+    std.bytes.Bytes.into_str(move bytes) catch { std.Malformed { .. } => fail .Utf8 }
 }
 
-fn fill(buf: [u8], info: Header) -> Vec<Tensor> fails { Error } {
+fn fill(buf: [u8], info: Header, check_utf8: bool) -> Vec<Tensor> fails { Error } {
     let heap_at = 64 + info.count.to_u64() * DESC_LEN
     let out: Vec<Tensor> = []
     loop (index: u64 = 0) {
@@ -339,8 +359,8 @@ fn fill(buf: [u8], info: Header) -> Vec<Tensor> fails { Error } {
         let layout_len = u16_at(buf, desc + 10)?
         let off = u64_at(buf, desc + 32)?
         let len = u64_at(buf, desc + 40)?
-        let name: Option<str> = if name_len == 0 { .None } else { .Some(text_at(buf, heap_at, u16_at(buf, desc + 4)?, name_len)?) }
-        let layout: Option<str> = if layout_len == 0 { .None } else { .Some(text_at(buf, heap_at, u16_at(buf, desc + 8)?, layout_len)?) }
+        let name: Option<str> = if name_len == 0 { .None } else { .Some(text_at(buf, heap_at, u16_at(buf, desc + 4)?, name_len, check_utf8)?) }
+        let layout: Option<str> = if layout_len == 0 { .None } else { .Some(text_at(buf, heap_at, u16_at(buf, desc + 8)?, layout_len, check_utf8)?) }
         out.push(Tensor {
             name: name
             dtype: u16_at(buf, desc)?
@@ -364,9 +384,10 @@ pub fn decode_tensors(buf: [u8], opts: Options) -> TensorDirectory fails { Error
     let info = read_header(buf, opts.cap)?
     validate(buf, info, opts)?
     if opts.standalone && info.block_end != buf.len() { fail .Trailing }
-    TensorDirectory { version: 2, flags: info.flags, tensors: fill(buf, info)?, block_length: info.block_end }
+    TensorDirectory { version: 2, flags: info.flags, tensors: fill(buf, info, opts.check_utf8)?, block_length: info.block_end }
 }
 
+@derive(Copy)
 struct Built {
     dtype: u16
     rank: u8
@@ -382,16 +403,18 @@ struct Built {
     outer_index: u32
     off: u64
     len: u64
-    shape: Vec<u64>
-    name: str
-    layout: str
-    data: Vec<u8>
+    index: u64
 }
 
-fn nonempty(text: Option<str>) -> str {
+fn push_zeros(mut buf: Vec<u8>, n: u64) {
+    if n == 0 { return }
+    buf.resize_u8(buf.len() + n, 0)
+}
+
+fn opt_len(text: Option<str>) -> u64 {
     match text {
-        .Some(s) => if s.len() == 0 { "" } else { s.clone() }
-        .None => ""
+        .Some(s) => s.len()
+        .None => 0
     }
 }
 
@@ -402,14 +425,16 @@ pub fn write_tensors(mut w: Writer, tensors: Vec<Tensor>) -> () fails { Error } 
     let names_len: u64 = 0
     let layouts_len: u64 = 0
     let any_name = false
-    for t in tensors {
-        let name = nonempty(t.name)
-        let layout = nonempty(t.layout)
-        if name.len() != 0 {
+    loop (index: u64 = 0) {
+        if index >= tensors.len() { break }
+        let t = tensors[index]
+        let name_len = opt_len(t.name)
+        let layout_len = opt_len(t.layout)
+        if name_len != 0 {
             any_name = true
-            names_len = add_u64(names_len, name.len())?
+            names_len = add_u64(names_len, name_len)?
         }
-        if layout.len() != 0 { layouts_len = add_u64(layouts_len, layout.len())? }
+        if layout_len != 0 { layouts_len = add_u64(layouts_len, layout_len)? }
         built.push(Built {
             dtype: t.dtype
             rank: t.rank
@@ -425,11 +450,9 @@ pub fn write_tensors(mut w: Writer, tensors: Vec<Tensor>) -> () fails { Error } 
             outer_index: t.outer_index
             off: 0
             len: t.data.len()
-            shape: t.shape.clone()
-            name: name
-            layout: layout
-            data: t.data.clone()
+            index: index
         })
+        continue(index + 1)
     }
     let name_bytes = add_u64(names_len, layouts_len)?
     if name_bytes > 4294967295 || names_len > 65535 { fail .Limit }
@@ -437,17 +460,19 @@ pub fn write_tensors(mut w: Writer, tensors: Vec<Tensor>) -> () fails { Error } 
     let layout_cursor: u64 = names_len
     let payload_cursor: u64 = 0
     for item in mut built {
-        if item.name.len() != 0 {
+        let name_len = opt_len(tensors[item.index].name)
+        let layout_len = opt_len(tensors[item.index].layout)
+        if name_len != 0 {
             if name_cursor > 65535 { fail .Limit }
             item.name_off = name_cursor.to_u16()
-            item.name_len = item.name.len().to_u16()
-            name_cursor = add_u64(name_cursor, item.name.len())?
+            item.name_len = name_len.to_u16()
+            name_cursor = add_u64(name_cursor, name_len)?
         }
-        if item.layout.len() != 0 {
+        if layout_len != 0 {
             if layout_cursor > 65535 { fail .Limit }
             item.layout_off = layout_cursor.to_u16()
-            item.layout_len = item.layout.len().to_u16()
-            layout_cursor = add_u64(layout_cursor, item.layout.len())?
+            item.layout_len = layout_len.to_u16()
+            layout_cursor = add_u64(layout_cursor, layout_len)?
         }
         let off = align64(payload_cursor)?
         item.off = off
@@ -456,6 +481,7 @@ pub fn write_tensors(mut w: Writer, tensors: Vec<Tensor>) -> () fails { Error } 
     let directory_bytes = add_u64(mul_u64(count, DESC_LEN)?, name_bytes)?
     let directory_end = add_u64(64, directory_bytes)?
     let payload_base = align64(directory_end)?
+    w.buf.reserve_u8(add_u64(payload_base, payload_cursor)?)
     let flags = FLAG_LE | if any_name { FLAG_NAME } else { 0 }
     w.buf.push_bytes("KLNT")
     w.buf.push_byte(2)
@@ -465,11 +491,7 @@ pub fn write_tensors(mut w: Writer, tensors: Vec<Tensor>) -> () fails { Error } 
     w.buf.push_u32_le(name_bytes.to_u32())
     w.buf.push_u64_le(payload_cursor)
     w.buf.push_u64_le(directory_bytes)
-    loop (i: u64 = 0) {
-        if i >= 32 { break }
-        w.buf.push_byte(0)
-        continue(i + 1)
-    }
+    push_zeros(mut w.buf, 32)
     for item in built {
         w.buf.push_u16_le(item.dtype)
         w.buf.push_byte(item.rank)
@@ -486,39 +508,31 @@ pub fn write_tensors(mut w: Writer, tensors: Vec<Tensor>) -> () fails { Error } 
         w.buf.push_u32_le(item.outer_index)
         w.buf.push_u64_le(item.off)
         w.buf.push_u64_le(item.len)
+        let shape = tensors[item.index].shape
         loop (d: u64 = 0) {
             if d >= 8 { break }
-            let dim = if d >= item.shape.len() { 0 } else { item.shape[d] }
+            let dim = if d >= shape.len() { 0 } else { shape[d] }
             w.buf.push_u64_le(dim)
             continue(d + 1)
         }
-        loop (z: u64 = 0) {
-            if z >= 16 { break }
-            w.buf.push_byte(0)
-            continue(z + 1)
+        push_zeros(mut w.buf, 16)
+    }
+    for item in built {
+        if item.name_len != 0 {
+            if tensors[item.index].name is .Some(text) { w.buf.push_str(text) }
         }
     }
     for item in built {
-        if item.name.len() != 0 { w.buf.push_str(item.name) }
+        if item.layout_len != 0 {
+            if tensors[item.index].layout is .Some(text) { w.buf.push_str(text) }
+        }
     }
-    for item in built {
-        if item.layout.len() != 0 { w.buf.push_str(item.layout) }
-    }
-    let pad = payload_base - directory_end
-    loop (i: u64 = 0) {
-        if i >= pad { break }
-        w.buf.push_byte(0)
-        continue(i + 1)
-    }
+    push_zeros(mut w.buf, payload_base - directory_end)
     let cursor: u64 = 0
     for item in built {
         let gap = item.off - cursor
-        loop (i: u64 = 0) {
-            if i >= gap { break }
-            w.buf.push_byte(0)
-            continue(i + 1)
-        }
-        w.buf.push_bytes(item.data.view_of())
+        push_zeros(mut w.buf, gap)
+        w.buf.push_bytes(tensors[item.index].data.view_of())
         cursor = item.off + item.len
     }
 }

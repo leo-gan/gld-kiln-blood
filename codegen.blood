@@ -54,7 +54,7 @@ fn emit_field_pairs(s: Schemas, id: u32, hint: str, mut out: str) -> () fails { 
             out.push("    pub key: str\n")
             out.push("    pub value: ${ty}\n")
             out.push("}\n\n")
-            out.push("fn ${hint}_dict(items: Vec<${hint}>) -> kiln.Value fails { kiln.Error } {\n")
+            out.push("fn ${hint}_dict(items: Vec<${hint}>) -> kiln.Value {\n")
             out.push("    let entries: Vec<kiln.DictEntry> = []\n")
             out.push("    for item in items {\n")
             out.push("        entries.push(kiln.DictEntry { key: item.key.clone(), value: ")
@@ -63,12 +63,12 @@ fn emit_field_pairs(s: Schemas, id: u32, hint: str, mut out: str) -> () fails { 
             out.push("    }\n")
             out.push("    kiln.Value.Dict { items: entries }\n")
             out.push("}\n\n")
-            out.push("fn ${hint}_from(value: kiln.Value) -> Vec<${hint}> fails { kiln.Error } {\n")
-            out.push("    if value is .Dict { items } {\n")
+            out.push("fn ${hint}_from(raw: kiln.Value) -> Vec<${hint}> fails { kiln.Error } {\n")
+            out.push("    if raw is .Dict { items } {\n")
             out.push("        let entries: Vec<${hint}> = []\n")
             out.push("        for entry in items {\n")
             out.push("            entries.push(${hint} { key: entry.key.clone(), value: ")
-            emit_read(s, child, "entry.value", "${hint}V", mut out)?
+            emit_read(s, child, "entry.value", "${hint}V", false, mut out)?
             out.push(" })\n")
             out.push("        }\n")
             out.push("        return entries\n")
@@ -81,7 +81,7 @@ fn emit_field_pairs(s: Schemas, id: u32, hint: str, mut out: str) -> () fails { 
             if !pod_kind(s.kind(child)) {
                 emit_field_pairs(s, child, hint, mut out)?
                 let ty = blood_type(s, child, hint)?
-                out.push("fn ${hint}_list(items: Vec<${ty}>) -> kiln.Value fails { kiln.Error } {\n")
+                out.push("fn ${hint}_list(items: Vec<${ty}>) -> kiln.Value {\n")
                 out.push("    let values: Vec<kiln.Value> = []\n")
                 out.push("    for item in items {\n")
                 out.push("        values.push(")
@@ -95,7 +95,7 @@ fn emit_field_pairs(s: Schemas, id: u32, hint: str, mut out: str) -> () fails { 
                 out.push("        let values: Vec<${ty}> = []\n")
                 out.push("        for item in items {\n")
                 out.push("            values.push(")
-                emit_read(s, child, "item", hint, mut out)?
+                emit_read(s, child, "item", hint, false, mut out)?
                 out.push(")\n")
                 out.push("        }\n")
                 out.push("        return values\n")
@@ -127,7 +127,7 @@ fn emit_struct(s: Schemas, id: u32, mut out: str) -> () fails { Error } {
         continue(i + 1)
     }
     out.push("}\n\n")
-    out.push("pub fn ${label}.to_value(value: ${label}) -> kiln.Value fails { kiln.Error } {\n")
+    out.push("pub fn ${label}.to_value(value: ${label}) -> kiln.Value {\n")
     out.push("    let fields: Vec<kiln.FieldValue> = []\n")
     loop (i: u32 = 0) {
         if i >= n { break }
@@ -140,15 +140,15 @@ fn emit_struct(s: Schemas, id: u32, mut out: str) -> () fails { Error } {
     }
     out.push("    kiln.Value.Structure { fields: fields }\n")
     out.push("}\n\n")
-    out.push("pub fn ${label}.from_value(value: kiln.Value) -> ${label} fails { kiln.Error } {\n")
-    out.push("    if value is .Structure { fields } {\n")
+    out.push("pub fn ${label}.from_value(raw: kiln.Value) -> ${label} fails { kiln.Error } {\n")
+    out.push("    if raw is .Structure { fields } {\n")
     out.push("        return ${label} {\n")
     loop (i: u32 = 0) {
         if i >= n { break }
         let field = s.field_at(id, i)
         let hint = "${label}_${field.name}Pair"
         out.push("            ${blood_name(field.name)}: ")
-        emit_read(s, field.schema, "kiln.take_field(fields, \"${field.name}\")?", hint, mut out)?
+        emit_read(s, field.schema, "kiln.take_field(fields, \"${field.name}\")?", hint, true, mut out)?
         out.push("\n")
         continue(i + 1)
     }
@@ -159,7 +159,7 @@ fn emit_struct(s: Schemas, id: u32, mut out: str) -> () fails { Error } {
     out.push("pub fn ${label}.encode(value: ${label}) -> Vec<u8> fails { kiln.Error } {\n")
     out.push("    let schemas = kiln.Schemas.empty()\n")
     out.push("    let id = schemas.parse(\"${wire}\")?\n")
-    out.push("    kiln.encode(schemas, id, ${label}.to_value(value)?, kiln.Options {})?\n")
+    out.push("    kiln.encode(schemas, id, ${label}.to_value(value), kiln.Options {})?\n")
     out.push("}\n\n")
     out.push("pub fn ${label}.decode(buf: [u8]) -> ${label} fails { kiln.Error } {\n")
     out.push("    let schemas = kiln.Schemas.empty()\n")
@@ -187,16 +187,16 @@ fn emit_value(s: Schemas, id: u32, access: str, hint: str, mut out: str) -> () f
             emit_value(s, s.child(id), "item", hint, mut out)?
             out.push(" } else { kiln.Value.None }")
         }
-        .List => emit_list_value(s, s.child(id), access, hint, mut out)?
+        .List => emit_list_value(s, s.child(id), access, hint, mut out)
         .Dict => {
-            out.push("${hint}_dict(${access})?")
+            out.push("${hint}_dict(${access})")
         }
-        .Structure => out.push("${s.label(id)}.to_value(${access})?")
+        .Structure => out.push("${s.label(id)}.to_value(${access})")
         .Tensors => fail .Schema
     }
 }
 
-fn emit_list_value(s: Schemas, elem: u32, access: str, hint: str, mut out: str) -> () fails { Error } {
+fn emit_list_value(s: Schemas, elem: u32, access: str, hint: str, mut out: str) {
     match s.kind(elem) {
         .F32 => out.push("kiln.Value.F32s { items: ${access}.clone() }")
         .F64 => out.push("kiln.Value.F64s { items: ${access}.clone() }")
@@ -205,46 +205,52 @@ fn emit_list_value(s: Schemas, elem: u32, access: str, hint: str, mut out: str) 
         .U32 => out.push("kiln.Value.U32s { items: ${access}.clone() }")
         .U64 | .Uint => out.push("kiln.Value.U64s { items: ${access}.clone() }")
         .U8 => out.push("kiln.Value.Bytes { data: ${access}.clone() }")
-        _ => out.push("${hint}_list(${access})?")
+        _ => out.push("${hint}_list(${access})")
     }
 }
 
-fn emit_read(s: Schemas, id: u32, access: str, hint: str, mut out: str) -> () fails { Error } {
+fn copy_suffix(owned: bool) -> str {
+    if owned { "" } else { ".clone()" }
+}
+
+fn emit_read(s: Schemas, id: u32, access: str, hint: str, owned: bool, mut out: str) -> () fails { Error } {
+    let kept = copy_suffix(owned)
     match s.kind(id) {
-        .Bool => out.push("{ let raw = ${access}; if raw is .Bool { value } { value } else { fail kiln.Error.Type } }")
-        .I8 => out.push("{ let raw = ${access}; if raw is .Int { value } { value.to_i8() } else { fail kiln.Error.Type } }")
-        .I16 => out.push("{ let raw = ${access}; if raw is .Int { value } { value.to_i16() } else { fail kiln.Error.Type } }")
-        .I32 => out.push("{ let raw = ${access}; if raw is .Int { value } { value.to_i32() } else { fail kiln.Error.Type } }")
-        .I64 | .Int => out.push("{ let raw = ${access}; if raw is .Int { value } { value } else { fail kiln.Error.Type } }")
-        .U8 => out.push("{ let raw = ${access}; if raw is .Uint { value } { value.to_u8() } else { fail kiln.Error.Type } }")
-        .U16 => out.push("{ let raw = ${access}; if raw is .Uint { value } { value.to_u16() } else { fail kiln.Error.Type } }")
-        .U32 => out.push("{ let raw = ${access}; if raw is .Uint { value } { value.to_u32() } else { fail kiln.Error.Type } }")
-        .U64 | .Uint => out.push("{ let raw = ${access}; if raw is .Uint { value } { value } else { fail kiln.Error.Type } }")
-        .F32 => out.push("{ let raw = ${access}; if raw is .F32 { value } { value } else { fail kiln.Error.Type } }")
-        .F64 => out.push("{ let raw = ${access}; if raw is .F64 { value } { value } else { fail kiln.Error.Type } }")
-        .Str => out.push("{ let raw = ${access}; if raw is .Str { text } { text.clone() } else { fail kiln.Error.Type } }")
-        .Bytes => out.push("{ let raw = ${access}; if raw is .Bytes { data } { data.clone() } else { fail kiln.Error.Type } }")
+        .Bool => out.push("{ let got = ${access}; if got is .Bool { value } { value } else { fail kiln.Error.Type } }")
+        .I8 => out.push("{ let got = ${access}; if got is .Int { value } { value.to_i8() } else { fail kiln.Error.Type } }")
+        .I16 => out.push("{ let got = ${access}; if got is .Int { value } { value.to_i16() } else { fail kiln.Error.Type } }")
+        .I32 => out.push("{ let got = ${access}; if got is .Int { value } { value.to_i32() } else { fail kiln.Error.Type } }")
+        .I64 | .Int => out.push("{ let got = ${access}; if got is .Int { value } { value } else { fail kiln.Error.Type } }")
+        .U8 => out.push("{ let got = ${access}; if got is .Uint { value } { value.to_u8() } else { fail kiln.Error.Type } }")
+        .U16 => out.push("{ let got = ${access}; if got is .Uint { value } { value.to_u16() } else { fail kiln.Error.Type } }")
+        .U32 => out.push("{ let got = ${access}; if got is .Uint { value } { value.to_u32() } else { fail kiln.Error.Type } }")
+        .U64 | .Uint => out.push("{ let got = ${access}; if got is .Uint { value } { value } else { fail kiln.Error.Type } }")
+        .F32 => out.push("{ let got = ${access}; if got is .F32 { value } { value } else { fail kiln.Error.Type } }")
+        .F64 => out.push("{ let got = ${access}; if got is .F64 { value } { value } else { fail kiln.Error.Type } }")
+        .Str => out.push("{ let got = ${access}; if got is .Str { text } { text${kept} } else { fail kiln.Error.Type } }")
+        .Bytes => out.push("{ let got = ${access}; if got is .Bytes { data } { data${kept} } else { fail kiln.Error.Type } }")
         .Opt => {
-            out.push("{ let raw = ${access}; if raw is .None { .None } else { .Some(")
-            emit_read(s, s.child(id), "raw", hint, mut out)?
+            out.push("{ let got = ${access}; if got is .None { .None } else { .Some(")
+            emit_read(s, s.child(id), "got", hint, owned, mut out)?
             out.push(") } }")
         }
-        .List => emit_list_read(s, s.child(id), access, hint, mut out)?
+        .List => emit_list_read(s, s.child(id), access, hint, owned, mut out)
         .Dict => out.push("${hint}_from(${access})?")
         .Structure => out.push("${s.label(id)}.from_value(${access})?")
         .Tensors => fail .Schema
     }
 }
 
-fn emit_list_read(s: Schemas, elem: u32, access: str, hint: str, mut out: str) -> () fails { Error } {
+fn emit_list_read(s: Schemas, elem: u32, access: str, hint: str, owned: bool, mut out: str) {
+    let kept = copy_suffix(owned)
     match s.kind(elem) {
-        .F32 => out.push("{ let raw = ${access}; if raw is .F32s { items } { items.clone() } else { fail kiln.Error.Type } }")
-        .F64 => out.push("{ let raw = ${access}; if raw is .F64s { items } { items.clone() } else { fail kiln.Error.Type } }")
-        .I32 => out.push("{ let raw = ${access}; if raw is .I32s { items } { items.clone() } else { fail kiln.Error.Type } }")
-        .I64 | .Int => out.push("{ let raw = ${access}; if raw is .I64s { items } { items.clone() } else { fail kiln.Error.Type } }")
-        .U32 => out.push("{ let raw = ${access}; if raw is .U32s { items } { items.clone() } else { fail kiln.Error.Type } }")
-        .U64 | .Uint => out.push("{ let raw = ${access}; if raw is .U64s { items } { items.clone() } else { fail kiln.Error.Type } }")
-        .U8 => out.push("{ let raw = ${access}; if raw is .Bytes { data } { data.clone() } else { fail kiln.Error.Type } }")
+        .F32 => out.push("{ let got = ${access}; if got is .F32s { items } { items${kept} } else { fail kiln.Error.Type } }")
+        .F64 => out.push("{ let got = ${access}; if got is .F64s { items } { items${kept} } else { fail kiln.Error.Type } }")
+        .I32 => out.push("{ let got = ${access}; if got is .I32s { items } { items${kept} } else { fail kiln.Error.Type } }")
+        .I64 | .Int => out.push("{ let got = ${access}; if got is .I64s { items } { items${kept} } else { fail kiln.Error.Type } }")
+        .U32 => out.push("{ let got = ${access}; if got is .U32s { items } { items${kept} } else { fail kiln.Error.Type } }")
+        .U64 | .Uint => out.push("{ let got = ${access}; if got is .U64s { items } { items${kept} } else { fail kiln.Error.Type } }")
+        .U8 => out.push("{ let got = ${access}; if got is .Bytes { data } { data${kept} } else { fail kiln.Error.Type } }")
         _ => out.push("${hint}_unlist(${access})?")
     }
 }
