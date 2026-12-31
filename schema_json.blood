@@ -8,7 +8,7 @@ pub struct JsonSchema {
 struct CacheEntry { name: str, schema: u32 }
 
 pub fn schema_from_json(mut s: Schemas, text: str) -> JsonSchema fails { Error } {
-    let doc = std.json.decode<std.json.Value>(text) catch { _ => fail .Schema }
+    let doc = std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => fail .Schema }
     if doc is .Object { keys: _, values: _ } {
         let defs = match json_field(doc, "$$defs") { .Some(v) => v, .None => std.json.Value.Null }
         let title = match json_field(doc, "title") {
@@ -30,7 +30,7 @@ fn convert(mut s: Schemas, node: std.json.Value, label: str, defs: std.json.Valu
         if json_field(node, "$$ref") is .Some(refv) {
             let text = match json_str(refv) { .Some(t) => t, .None => fail .Schema }
             if !starts_with(text, "#/$$defs/") { fail .Schema }
-            return resolve(mut s, slice_str(text, 8, text.len()), defs, mut cache, mut pending)?
+            return resolve(mut s, slice_str(text, 8, text.len())?, defs, mut cache, mut pending)?
         }
         let typ = match json_field(node, "type") {
             .Some(v) => match json_str(v) { .Some(t) => t, .None => fail .Schema }
@@ -79,13 +79,13 @@ fn object_schema(mut s: Schemas, node: std.json.Value, label: str, defs: std.jso
             i = i + 1
         }
     }
-    s.add_struct(move fields, label.clone())
+    s.add_struct(move fields, label)
 }
 
 fn copy_str(s: str) -> str fails { Error } {
     let v = std.bytes.of_str(s)
     let b = std.bytes.Bytes.from_vec(move v)
-    std.bytes.Bytes.into_str(move b) catch { _ => fail .Schema }
+    std.bytes.Bytes.into_str(move b) catch { std.Malformed { .. } => fail .Schema }
 }
 
 fn resolve(mut s: Schemas, name: str, defs: std.json.Value, mut cache: Vec<CacheEntry>, mut pending: Vec<str>) -> u32 fails { Error } {
@@ -99,7 +99,7 @@ fn resolve(mut s: Schemas, name: str, defs: std.json.Value, mut cache: Vec<Cache
     let owned = copy_str(name)?
     pending.push(copy_str(name)?)
     let built = convert(mut s, def, owned, defs, mut cache, mut pending)?
-    let _ = pending.pop() catch { _ => fail .Schema }
+    let _ = pending.pop() catch { std.NotFound { .. } => fail .Schema }
     cache.push(CacheEntry { name: copy_str(name)?, schema: built })
     built
 }

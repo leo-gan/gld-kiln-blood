@@ -1,5 +1,6 @@
 namespace kiln
 
+@derive(Copy)
 pub struct Options {
     pub cap: u64 = 16777216
     pub standalone: bool = true
@@ -24,7 +25,7 @@ pub fn Writer.with_cap(cap: u64) -> Writer {
 /// Drop the length and keep the allocation. The next write overwrites those bytes.
 pub fn Writer.reset(mut w: Writer) {
     let cap = w.cap
-    w.buf.resize_u8(0, 0)
+    w.buf.clear()
     w.cap = cap
     w.depth = 0
 }
@@ -59,23 +60,34 @@ fn read_u8(mut c: Cursor) -> u8 fails { Error } {
 }
 
 fn read_u16(mut c: Cursor) -> u16 fails { Error } {
-    let b0 = read_u8(mut c)?.to_u16()
-    let b1 = read_u8(mut c)?.to_u16()
-    b0 + b1 * 256
+    if c.i + 2 > c.buf.len() { fail .Eof }
+    let n = std.bytes.load_u16_le(c.buf, c.i)
+    c.i = c.i + 2
+    n
 }
 
 fn read_u32(mut c: Cursor) -> u32 fails { Error } {
-    let b0 = read_u8(mut c)?.to_u32()
-    let b1 = read_u8(mut c)?.to_u32()
-    let b2 = read_u8(mut c)?.to_u32()
-    let b3 = read_u8(mut c)?.to_u32()
-    b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+    if c.i + 4 > c.buf.len() { fail .Eof }
+    let n = load_u32(c.buf, c.i)
+    c.i = c.i + 4
+    n
 }
 
 fn read_u64(mut c: Cursor) -> u64 fails { Error } {
-    let lo = read_u32(mut c)?.to_u64()
-    let hi = read_u32(mut c)?.to_u64()
-    lo + hi * 4294967296
+    if c.i + 8 > c.buf.len() { fail .Eof }
+    let n = load_u64(c.buf, c.i)
+    c.i = c.i + 8
+    n
+}
+
+@inline(always)
+fn load_u32(buf: [u8], i: u64) -> u32 {
+    std.bytes.load_u32_le(buf, i)
+}
+
+@inline(always)
+fn load_u64(buf: [u8], i: u64) -> u64 {
+    std.bytes.load_u64_le(buf, i)
 }
 
 fn read_i8(mut c: Cursor) -> i8 fails { Error } {
@@ -131,9 +143,20 @@ fn read_bytes(mut c: Cursor) -> Vec<u8> fails { Error } {
 }
 
 fn read_str(mut c: Cursor) -> str fails { Error } {
-    let raw = read_bytes(mut c)?
-    if c.check_utf8 && !std.bytes.is_valid_utf8(raw.view_of()) { fail .Utf8 }
-    std.text.from_utf8_slice(raw.view_of()) catch { _ => fail .Utf8 }
+    let n = read_len(mut c)?.to_u64()
+    if n > remaining(c) { fail .Eof }
+    let at = c.i
+    c.i = at + n
+    str_from_range(c, at, n)?
+}
+
+fn str_from_range(c: Cursor, at: u64, n: u64) -> str fails { Error } {
+    let slice = c.buf[at..at + n]
+    if !c.check_utf8 { return std.text.from_utf8_lossy(slice) }
+    let raw = Vec.with_capacity_u8(n)
+    if n != 0 { raw.push_bytes(slice) }
+    let bytes = std.bytes.Bytes.from_vec(move raw)
+    std.bytes.Bytes.into_str(move bytes) catch { std.Malformed { .. } => fail .Utf8 }
 }
 
 fn list_header(mut c: Cursor, each: u64) -> u32 fails { Error } {
@@ -142,12 +165,16 @@ fn list_header(mut c: Cursor, each: u64) -> u32 fails { Error } {
     count
 }
 
+@inline(always)
 fn write_u8(mut w: Writer, v: u8) { w.buf.push_byte(v) }
 
+@inline(always)
 fn write_u16(mut w: Writer, v: u16) { w.buf.push_u16_le(v) }
 
+@inline(always)
 fn write_u32(mut w: Writer, v: u32) { w.buf.push_u32_le(v) }
 
+@inline(always)
 fn write_u64(mut w: Writer, v: u64) { w.buf.push_u64_le(v) }
 
 fn write_prefixed(mut w: Writer, data: [u8]) -> () fails { Error } {

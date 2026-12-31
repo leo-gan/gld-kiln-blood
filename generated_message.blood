@@ -5,18 +5,18 @@ pub struct Meta {
     pub flag: bool
 }
 
-pub fn Meta.to_value(value: Meta) -> kiln.Value fails { kiln.Error } {
+pub fn Meta.to_value(value: Meta) -> kiln.Value {
     let fields: Vec<kiln.FieldValue> = []
     fields.push(kiln.FieldValue { name: "region", value: kiln.Value.Str { text: value.r#region.clone() } })
     fields.push(kiln.FieldValue { name: "flag", value: kiln.Value.Bool { value: value.flag } })
     kiln.Value.Structure { fields: fields }
 }
 
-pub fn Meta.from_value(value: kiln.Value) -> Meta fails { kiln.Error } {
-    if value is .Structure { fields } {
+pub fn Meta.from_value(raw: kiln.Value) -> Meta fails { kiln.Error } {
+    if raw is .Structure { fields } {
         return Meta {
-            r#region: { let raw = kiln.take_field(fields, "region")?; if raw is .Str { text } { text.clone() } else { fail kiln.Error.Type } }
-            flag: { let raw = kiln.take_field(fields, "flag")?; if raw is .Bool { value } { value } else { fail kiln.Error.Type } }
+            r#region: { let got = kiln.take_field(fields, "region")?; if got is .Str { text } { text } else { fail kiln.Error.Type } }
+            flag: { let got = kiln.take_field(fields, "flag")?; if got is .Bool { value } { value } else { fail kiln.Error.Type } }
         }
     }
     fail kiln.Error.Type
@@ -25,7 +25,7 @@ pub fn Meta.from_value(value: kiln.Value) -> Meta fails { kiln.Error } {
 pub fn Meta.encode(value: Meta) -> Vec<u8> fails { kiln.Error } {
     let schemas = kiln.Schemas.empty()
     let id = schemas.parse("struct{region:str,flag:bool}")?
-    kiln.encode(schemas, id, Meta.to_value(value)?, kiln.Options {})?
+    kiln.encode(schemas, id, Meta.to_value(value), kiln.Options {})?
 }
 
 pub fn Meta.decode(buf: [u8]) -> Meta fails { kiln.Error } {
@@ -50,7 +50,7 @@ pub struct Message {
     pub meta: Meta
 }
 
-pub fn Message.to_value(value: Message) -> kiln.Value fails { kiln.Error } {
+pub fn Message.to_value(value: Message) -> kiln.Value {
     let fields: Vec<kiln.FieldValue> = []
     fields.push(kiln.FieldValue { name: "f_bool", value: kiln.Value.Bool { value: value.f_bool } })
     fields.push(kiln.FieldValue { name: "f_int32", value: kiln.Value.Int { value: value.f_int32.to_i64() } })
@@ -60,21 +60,21 @@ pub fn Message.to_value(value: Message) -> kiln.Value fails { kiln.Error } {
     fields.push(kiln.FieldValue { name: "f_bool_2", value: kiln.Value.Bool { value: value.f_bool_2 } })
     fields.push(kiln.FieldValue { name: "f_int32_2", value: kiln.Value.Int { value: value.f_int32_2.to_i64() } })
     fields.push(kiln.FieldValue { name: "f_string_2", value: kiln.Value.Str { text: value.f_string_2.clone() } })
-    fields.push(kiln.FieldValue { name: "meta", value: Meta.to_value(value.meta)? })
+    fields.push(kiln.FieldValue { name: "meta", value: Meta.to_value(value.meta) })
     kiln.Value.Structure { fields: fields }
 }
 
-pub fn Message.from_value(value: kiln.Value) -> Message fails { kiln.Error } {
-    if value is .Structure { fields } {
+pub fn Message.from_value(raw: kiln.Value) -> Message fails { kiln.Error } {
+    if raw is .Structure { fields } {
         return Message {
-            f_bool: { let raw = kiln.take_field(fields, "f_bool")?; if raw is .Bool { value } { value } else { fail kiln.Error.Type } }
-            f_int32: { let raw = kiln.take_field(fields, "f_int32")?; if raw is .Int { value } { value.to_i32() } else { fail kiln.Error.Type } }
-            f_int64: { let raw = kiln.take_field(fields, "f_int64")?; if raw is .Int { value } { value } else { fail kiln.Error.Type } }
-            f_float64: { let raw = kiln.take_field(fields, "f_float64")?; if raw is .F64 { value } { value } else { fail kiln.Error.Type } }
-            f_string: { let raw = kiln.take_field(fields, "f_string")?; if raw is .Str { text } { text.clone() } else { fail kiln.Error.Type } }
-            f_bool_2: { let raw = kiln.take_field(fields, "f_bool_2")?; if raw is .Bool { value } { value } else { fail kiln.Error.Type } }
-            f_int32_2: { let raw = kiln.take_field(fields, "f_int32_2")?; if raw is .Int { value } { value.to_i32() } else { fail kiln.Error.Type } }
-            f_string_2: { let raw = kiln.take_field(fields, "f_string_2")?; if raw is .Str { text } { text.clone() } else { fail kiln.Error.Type } }
+            f_bool: { let got = kiln.take_field(fields, "f_bool")?; if got is .Bool { value } { value } else { fail kiln.Error.Type } }
+            f_int32: { let got = kiln.take_field(fields, "f_int32")?; if got is .Int { value } { value.to_i32() } else { fail kiln.Error.Type } }
+            f_int64: { let got = kiln.take_field(fields, "f_int64")?; if got is .Int { value } { value } else { fail kiln.Error.Type } }
+            f_float64: { let got = kiln.take_field(fields, "f_float64")?; if got is .F64 { value } { value } else { fail kiln.Error.Type } }
+            f_string: { let got = kiln.take_field(fields, "f_string")?; if got is .Str { text } { text } else { fail kiln.Error.Type } }
+            f_bool_2: { let got = kiln.take_field(fields, "f_bool_2")?; if got is .Bool { value } { value } else { fail kiln.Error.Type } }
+            f_int32_2: { let got = kiln.take_field(fields, "f_int32_2")?; if got is .Int { value } { value.to_i32() } else { fail kiln.Error.Type } }
+            f_string_2: { let got = kiln.take_field(fields, "f_string_2")?; if got is .Str { text } { text } else { fail kiln.Error.Type } }
             meta: Meta.from_value(kiln.take_field(fields, "meta")?)?
         }
     }
@@ -84,7 +84,7 @@ pub fn Message.from_value(value: kiln.Value) -> Message fails { kiln.Error } {
 pub fn Message.encode(value: Message) -> Vec<u8> fails { kiln.Error } {
     let schemas = kiln.Schemas.empty()
     let id = schemas.parse("struct{f_bool:bool,f_int32:i32,f_int64:i64,f_float64:f64,f_string:str,f_bool_2:bool,f_int32_2:i32,f_string_2:str,meta:struct{region:str,flag:bool}}")?
-    kiln.encode(schemas, id, Message.to_value(value)?, kiln.Options {})?
+    kiln.encode(schemas, id, Message.to_value(value), kiln.Options {})?
 }
 
 pub fn Message.decode(buf: [u8]) -> Message fails { kiln.Error } {

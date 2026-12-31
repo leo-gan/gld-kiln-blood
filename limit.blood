@@ -5,11 +5,11 @@ pub const MAX_DEPTH: u64 = 64
 pub const TENSOR_HEADER: u64 = 64
 
 pub fn add_u64(a: u64, b: u64) -> u64 fails { Error } {
-    try { std.u64.checked_add(a, b)? } catch { _ => fail .Limit }
+    try { std.u64.checked_add(a, b)? } catch { std.Overflow { .. } => fail .Limit }
 }
 
 pub fn mul_u64(a: u64, b: u64) -> u64 fails { Error } {
-    try { std.u64.checked_mul(a, b)? } catch { _ => fail .Limit }
+    try { std.u64.checked_mul(a, b)? } catch { std.Overflow { .. } => fail .Limit }
 }
 
 pub fn align64(n: u64) -> u64 fails { Error } {
