@@ -155,7 +155,7 @@ fn parse_type(mut s: Schemas, text: str) -> u32 fails { Error } {
     leaf(mut s, kind)
 }
 
-pub fn Schemas.with_label(mut s: Schemas, id: u32, label: str) {
+pub fn Schemas.with_label(mut s: Schemas, id: u32, move label: str) {
     s.nodes[id.to_u64()].label = label
 }
 
