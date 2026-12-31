@@ -22,3 +22,385 @@ test "large odd f32 list round trip" {
     let again = encode(schemas, id, back, Options {})?
     assert std.bytes.eq(raw.view_of(), again.view_of())
 }
+
+fn make_f32s(n: u64) -> Vec<f32> {
+    let items: Vec<f32> = []
+    items.reserve(n)
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        items.push(if i % 2 == 0 { 1.0 } else { -2.0 })
+        continue(i + 1)
+    }
+    items
+}
+
+fn make_f64s(n: u64) -> Vec<f64> {
+    let items: Vec<f64> = []
+    items.reserve(n)
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        items.push(if i % 2 == 0 { 1.25 } else { -2.5 })
+        continue(i + 1)
+    }
+    items
+}
+
+fn make_i32s(n: u64) -> Vec<i32> {
+    let items: Vec<i32> = []
+    items.reserve(n)
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        items.push(if i % 2 == 0 { i.to_i32() } else { -i.to_i32() })
+        continue(i + 1)
+    }
+    items
+}
+
+fn make_i64s(n: u64) -> Vec<i64> {
+    let items: Vec<i64> = []
+    items.reserve(n)
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        items.push(if i % 2 == 0 { i.to_i64() } else { -i.to_i64() })
+        continue(i + 1)
+    }
+    items
+}
+
+fn make_dyn_message_value() -> Value {
+    Value.Structure { fields: [
+        FieldValue { name: "f_bool", value: Value.Bool { value: true } }
+        FieldValue { name: "f_int32", value: Value.Int { value: -42 } }
+        FieldValue { name: "f_int64", value: Value.Int { value: 1234567890123 } }
+        FieldValue { name: "f_float64", value: Value.F64 { value: 3.141592653589793 } }
+        FieldValue { name: "f_string", value: Value.Str { text: "hello world" } }
+        FieldValue { name: "f_bool_2", value: Value.Bool { value: false } }
+        FieldValue { name: "f_int32_2", value: Value.Int { value: 99 } }
+        FieldValue { name: "f_string_2", value: Value.Str { text: "kiln benchmark" } }
+        FieldValue { name: "meta", value: Value.Structure { fields: [
+            FieldValue { name: "region", value: Value.Str { text: "us-west-2" } }
+            FieldValue { name: "flag", value: Value.Bool { value: true } }
+        ] } }
+    ] }
+}
+
+const MSG_SCHEMA: str = "struct{f_bool:bool,f_int32:i32,f_int64:i64,f_float64:f64,f_string:str,f_bool_2:bool,f_int32_2:i32,f_string_2:str,meta:struct{region:str,flag:bool}}"
+
+fn make_short_strs(n: u64) -> Vec<Value> {
+    let items: Vec<Value> = []
+    items.reserve(n)
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        items.push(Value.Str { text: "item-${i}" })
+        continue(i + 1)
+    }
+    items
+}
+
+fn make_dict_items(n: u64, sorted: bool) -> Vec<DictEntry> {
+    let items: Vec<DictEntry> = []
+    items.reserve(n)
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let k = if sorted { i } else { n - 1 - i }
+        let key = "k"
+        if k < 10 { key.push("00") } else if k < 100 { key.push("0") }
+        std.text.push_u64(mut key, k)
+        items.push(DictEntry { key: key, value: Value.Int { value: k.to_i64() } })
+        continue(i + 1)
+    }
+    items
+}
+
+fn make_bench_tensors() -> Vec<Tensor> {
+    let tensors: Vec<Tensor> = []
+    tensors.reserve(257)
+    let payload: Vec<u8> = Vec.zeroed_u8(64)
+    loop (i: u64 = 0) {
+        if i >= 256 { break }
+        let name = "t"
+        if i < 10 { name.push("00") } else if i < 100 { name.push("0") }
+        std.text.push_u64(mut name, i)
+        tensors.push(Tensor {
+            name: .Some(name)
+            dtype: 2
+            rank: 1
+            shape: shape8([16])
+            data: payload.clone()
+        })
+        continue(i + 1)
+    }
+    let bool_data = Vec.zeroed_u8(16384)
+    tensors.push(Tensor {
+        name: .Some("mask")
+        dtype: 7
+        rank: 1
+        shape: shape8([16384])
+        data: bool_data
+    })
+    tensors
+}
+
+pub fn bench_f32_list_encode(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse("list<f32>") catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let val = Value.F32s { items: make_f32s(100003) }
+    let opts = Options {}
+    let acc: u64 = 0
+    while b.step() {
+        let raw = encode(schemas, id, val, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        acc = acc.wrapping_add(raw.len())
+    }
+    acc
+}
+
+pub fn bench_f32_list_encode_into(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse("list<f32>") catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let val = Value.F32s { items: make_f32s(100003) }
+    let w = Writer.new()
+    let acc: u64 = 0
+    while b.step() {
+        encode_into(mut w, schemas, id, val) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        acc = acc.wrapping_add(w.buf.len())
+    }
+    acc
+}
+
+pub fn bench_f32_list_decode(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse("list<f32>") catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let opts = Options {}
+    let raw = encode(schemas, id, Value.F32s { items: make_f32s(100003) }, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let view = raw.view_of()
+    let acc: u64 = 0
+    while b.step() {
+        let back = decode(schemas, id, view, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        if back is .F32s { items } { acc = acc.wrapping_add(items.len()) }
+    }
+    acc
+}
+
+pub fn bench_f64_list_encode(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse("list<f64>") catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let val = Value.F64s { items: make_f64s(50003) }
+    let opts = Options {}
+    let acc: u64 = 0
+    while b.step() {
+        let raw = encode(schemas, id, val, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        acc = acc.wrapping_add(raw.len())
+    }
+    acc
+}
+
+pub fn bench_f64_list_decode(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse("list<f64>") catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let opts = Options {}
+    let raw = encode(schemas, id, Value.F64s { items: make_f64s(50003) }, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let view = raw.view_of()
+    let acc: u64 = 0
+    while b.step() {
+        let back = decode(schemas, id, view, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        if back is .F64s { items } { acc = acc.wrapping_add(items.len()) }
+    }
+    acc
+}
+
+pub fn bench_i32_list_encode(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse("list<i32>") catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let val = Value.I32s { items: make_i32s(100003) }
+    let opts = Options {}
+    let acc: u64 = 0
+    while b.step() {
+        let raw = encode(schemas, id, val, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        acc = acc.wrapping_add(raw.len())
+    }
+    acc
+}
+
+pub fn bench_i32_list_decode(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse("list<i32>") catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let opts = Options {}
+    let raw = encode(schemas, id, Value.I32s { items: make_i32s(100003) }, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let view = raw.view_of()
+    let acc: u64 = 0
+    while b.step() {
+        let back = decode(schemas, id, view, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        if back is .I32s { items } { acc = acc.wrapping_add(items.len()) }
+    }
+    acc
+}
+
+pub fn bench_i64_list_encode(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse("list<i64>") catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let val = Value.I64s { items: make_i64s(50003) }
+    let opts = Options {}
+    let acc: u64 = 0
+    while b.step() {
+        let raw = encode(schemas, id, val, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        acc = acc.wrapping_add(raw.len())
+    }
+    acc
+}
+
+pub fn bench_i64_list_decode(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse("list<i64>") catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let opts = Options {}
+    let raw = encode(schemas, id, Value.I64s { items: make_i64s(50003) }, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let view = raw.view_of()
+    let acc: u64 = 0
+    while b.step() {
+        let back = decode(schemas, id, view, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        if back is .I64s { items } { acc = acc.wrapping_add(items.len()) }
+    }
+    acc
+}
+
+pub fn bench_struct_dyn_encode(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse(MSG_SCHEMA) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let val = make_dyn_message_value()
+    let opts = Options {}
+    let acc: u64 = 0
+    while b.step() {
+        let raw = encode(schemas, id, val, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        acc = acc.wrapping_add(raw.len())
+    }
+    acc
+}
+
+pub fn bench_struct_dyn_decode(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse(MSG_SCHEMA) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let opts = Options {}
+    let raw = encode(schemas, id, make_dyn_message_value(), opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let view = raw.view_of()
+    let acc: u64 = 0
+    while b.step() {
+        let back = decode(schemas, id, view, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        if back is .Structure { fields } { acc = acc.wrapping_add(fields.len()) }
+    }
+    acc
+}
+
+pub fn bench_struct_framed_encode(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse(MSG_SCHEMA) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let val = make_dyn_message_value()
+    let opts = Options {}
+    let acc: u64 = 0
+    while b.step() {
+        let raw = encode_framed(schemas, id, val, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        acc = acc.wrapping_add(raw.len())
+    }
+    acc
+}
+
+pub fn bench_struct_framed_decode(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse(MSG_SCHEMA) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let opts = Options {}
+    let raw = encode_framed(schemas, id, make_dyn_message_value(), opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let view = raw.view_of()
+    let acc: u64 = 0
+    while b.step() {
+        let back = decode_framed(schemas, id, view, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        if back is .Structure { fields } { acc = acc.wrapping_add(fields.len()) }
+    }
+    acc
+}
+
+pub fn bench_str_list_encode(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse("list<str>") catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let val = Value.List { items: make_short_strs(1000) }
+    let opts = Options {}
+    let acc: u64 = 0
+    while b.step() {
+        let raw = encode(schemas, id, val, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        acc = acc.wrapping_add(raw.len())
+    }
+    acc
+}
+
+pub fn bench_str_list_decode(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse("list<str>") catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let opts = Options {}
+    let raw = encode(schemas, id, Value.List { items: make_short_strs(1000) }, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let view = raw.view_of()
+    let acc: u64 = 0
+    while b.step() {
+        let back = decode(schemas, id, view, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        if back is .List { items } { acc = acc.wrapping_add(items.len()) }
+    }
+    acc
+}
+
+pub fn bench_dict_encode_sorted(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse("dict<str,i32>") catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let val = Value.Dict { items: make_dict_items(200, true) }
+    let opts = Options {}
+    let acc: u64 = 0
+    while b.step() {
+        let raw = encode(schemas, id, val, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        acc = acc.wrapping_add(raw.len())
+    }
+    acc
+}
+
+pub fn bench_dict_encode_unsorted(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse("dict<str,i32>") catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let val = Value.Dict { items: make_dict_items(200, false) }
+    let opts = Options {}
+    let acc: u64 = 0
+    while b.step() {
+        let raw = encode(schemas, id, val, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        acc = acc.wrapping_add(raw.len())
+    }
+    acc
+}
+
+pub fn bench_dict_decode(mut b: std.perf.Bencher) -> u64 {
+    let schemas = Schemas.empty()
+    let id = schemas.parse("dict<str,i32>") catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let opts = Options {}
+    let raw = encode(schemas, id, Value.Dict { items: make_dict_items(200, true) }, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let view = raw.view_of()
+    let acc: u64 = 0
+    while b.step() {
+        let back = decode(schemas, id, view, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        if back is .Dict { items } { acc = acc.wrapping_add(items.len()) }
+    }
+    acc
+}
+
+pub fn bench_tensors_encode(mut b: std.perf.Bencher) -> u64 {
+    let tensors = make_bench_tensors()
+    let acc: u64 = 0
+    while b.step() {
+        let raw = encode_tensors(tensors) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        acc = acc.wrapping_add(raw.len())
+    }
+    acc
+}
+
+pub fn bench_tensors_decode(mut b: std.perf.Bencher) -> u64 {
+    let raw = encode_tensors(make_bench_tensors()) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+    let view = raw.view_of()
+    let opts = Options {}
+    let acc: u64 = 0
+    while b.step() {
+        let dir = decode_tensors(view, opts) catch { Error.Frame | Error.Limit | Error.Eof | Error.Type | Error.Utf8 | Error.Trailing | Error.Schema => return 0 }
+        acc = acc.wrapping_add(dir.tensors.len())
+    }
+    acc
+}

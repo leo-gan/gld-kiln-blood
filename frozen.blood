@@ -1,7 +1,17 @@
 namespace kiln
 
+const FRAME_HEADER_LO: u64 = 0x00000000304e4c4b
+
+@inline(always)
+fn initial_cap(s: Schemas, id: u32, cap: u64) -> u64 {
+    let node = s.nodes[id.to_u64()]
+    if !node.min_size_ok || node.min_size == 0 { return 0 }
+    if node.min_size > cap { cap } else { node.min_size }
+}
+
 pub fn encode(s: Schemas, id: u32, value: Value, opts: Options) -> Vec<u8> fails { Error } {
-    let w = Writer.with_cap(opts.cap)
+    let init = initial_cap(s, id, opts.cap)
+    let w = Writer.with_capacity(opts.cap, init)
     write_value(mut w, s, id, value, 0)?
     w.buf
 }
@@ -13,9 +23,9 @@ pub fn encode_into(mut w: Writer, s: Schemas, id: u32, value: Value) -> () fails
 }
 
 pub fn encode_framed(s: Schemas, id: u32, value: Value, opts: Options) -> Vec<u8> fails { Error } {
-    let w = Writer.with_cap(opts.cap)
-    w.buf.push_bytes("KLN0")
-    w.buf.push_u32_le(0)
+    let init = initial_cap(s, id, opts.cap)
+    let w = Writer.with_capacity(opts.cap, if init > 4294967295 { init } else { init + 16 })
+    w.buf.push_u64_le(FRAME_HEADER_LO)
     w.buf.push_u64_le(type_hash(s, id)?)
     write_value(mut w, s, id, value, 0)?
     w.buf
@@ -30,20 +40,13 @@ pub fn decode(s: Schemas, id: u32, buf: [u8], opts: Options) -> Value fails { Er
 
 pub fn decode_framed(s: Schemas, id: u32, buf: [u8], opts: Options) -> Value fails { Error } {
     if buf.len() < 16 { fail .Eof }
-    if buf[0] != 0x4b || buf[1] != 0x4c || buf[2] != 0x4e || buf[3] != 0x30 { fail .Frame }
-    if buf[4] != 0 || buf[5] != 0 || buf[6] != 0 || buf[7] != 0 { fail .Frame }
-    let hash = u64_from(buf, 8)?
-    if hash != type_hash(s, id)? { fail .Schema }
+    if load_u64(buf, 0) != FRAME_HEADER_LO { fail .Frame }
+    if load_u64(buf, 8) != type_hash(s, id)? { fail .Schema }
     let c = Cursor.new(buf, opts)
     c.i = 16
     let value = read_value(mut c, s, id, 0)?
     if c.i != buf.len() { fail .Trailing }
     value
-}
-
-fn u64_from(buf: [u8], i: u64) -> u64 fails { Error } {
-    if i + 8 > buf.len() { fail .Eof }
-    std.bytes.load_u64_le(buf, i)
 }
 
 fn as_i64(value: Value) -> i64 fails { Error } {
@@ -70,7 +73,8 @@ fn as_u64(value: Value) -> u64 fails { Error } {
 
 fn write_value(mut w: Writer, s: Schemas, id: u32, value: Value, depth: u64) -> () fails { Error } {
     if depth > MAX_DEPTH { fail .Limit }
-    match s.kind(id) {
+    let node = s.nodes[id.to_u64()]
+    match node.kind {
         .Bool => {
             if value is .Bool { value: bit } { write_u8(mut w, if bit { 1 } else { 0 }); return }
             fail .Type
@@ -106,136 +110,151 @@ fn write_value(mut w: Writer, s: Schemas, id: u32, value: Value, depth: u64) -> 
         .Opt => {
             if value is .None { write_u8(mut w, 0); return }
             write_u8(mut w, 1)
-            write_value(mut w, s, s.child(id), value, depth + 1)?
+            write_value(mut w, s, node.child, value, depth + 1)?
         }
-        .List => write_list(mut w, s, s.child(id), value, depth)?
-        .Dict => write_dict(mut w, s, s.child(id), value, depth)?
-        .Structure => write_struct(mut w, s, id, value, depth)?
+        .List => write_list(mut w, s, node.child, value, depth)?
+        .Dict => write_dict(mut w, s, node.child, value, depth)?
+        .Structure => write_struct(mut w, s, node.fields_at, node.fields_n, value, depth)?
     }
 }
 
 fn write_list(mut w: Writer, s: Schemas, elem: u32, value: Value, depth: u64) -> () fails { Error } {
-    if s.kind(elem) == .U8 && value is .Bytes { data } {
-        write_prefixed(mut w, data.view_of())?
-        return
+    let elem_kind = s.nodes[elem.to_u64()].kind
+    match elem_kind {
+        .U8 => if value is .Bytes { data } { write_prefixed(mut w, data.view_of())?; return }
+        .F32 => if value is .F32s { items } { write_f32s(mut w, items, depth)?; return }
+        .F64 => if value is .F64s { items } { write_f64s(mut w, items, depth)?; return }
+        .I32 => if value is .I32s { items } { write_i32s(mut w, items, depth)?; return }
+        .I64 | .Int => if value is .I64s { items } { write_i64s(mut w, items, depth)?; return }
+        .U32 => if value is .U32s { items } { write_u32s(mut w, items, depth)?; return }
+        .U64 | .Uint => if value is .U64s { items } { write_u64s(mut w, items, depth)?; return }
+        _ => {}
     }
-    if write_pod(mut w, s, elem, value, depth)? { return }
     if value is .List { items } {
-        if items.len() > w.cap || items.len() > 4294967295 { fail .Limit }
-        if items.len() != 0 && depth >= MAX_DEPTH { fail .Limit }
-        write_u32(mut w, items.len().to_u32())
-        for item in items { write_value(mut w, s, elem, item, depth + 1)? }
+        let n = items.len()
+        if n > w.cap || n > 4294967295 { fail .Limit }
+        if n != 0 && depth >= MAX_DEPTH { fail .Limit }
+        write_u32(mut w, n.to_u32())
+        if n == 0 { return }
+        match elem_kind {
+            .Str => {
+                for item in items {
+                    if item is .Str { text } { write_prefixed(mut w, text)? } else { fail .Type }
+                }
+            }
+            .Bytes => {
+                for item in items {
+                    if item is .Bytes { data } { write_prefixed(mut w, data.view_of())? } else { fail .Type }
+                }
+            }
+            .Bool => {
+                w.buf.reserve_u8(n)
+                for item in items {
+                    if item is .Bool { value: bit } { write_u8(mut w, if bit { 1 } else { 0 }) } else { fail .Type }
+                }
+            }
+            .I8 => {
+                w.buf.reserve_u8(n)
+                for item in items { write_narrow_i(mut w, as_i64(item)?, 8)? }
+            }
+            .I16 => {
+                w.buf.reserve_u8(n * 2)
+                for item in items { write_narrow_i(mut w, as_i64(item)?, 16)? }
+            }
+            .I32 => {
+                w.buf.reserve_u8(n * 4)
+                for item in items { write_narrow_i(mut w, as_i64(item)?, 32)? }
+            }
+            .I64 | .Int => {
+                w.buf.reserve_u8(n * 8)
+                for item in items { write_i64_raw(mut w, as_i64(item)?) }
+            }
+            .U8 => {
+                w.buf.reserve_u8(n)
+                for item in items { write_narrow_u(mut w, as_u64(item)?, 8)? }
+            }
+            .U16 => {
+                w.buf.reserve_u8(n * 2)
+                for item in items { write_narrow_u(mut w, as_u64(item)?, 16)? }
+            }
+            .U32 => {
+                w.buf.reserve_u8(n * 4)
+                for item in items { write_narrow_u(mut w, as_u64(item)?, 32)? }
+            }
+            .U64 | .Uint => {
+                w.buf.reserve_u8(n * 8)
+                for item in items { write_u64(mut w, as_u64(item)?) }
+            }
+            .F32 => {
+                w.buf.reserve_u8(n * 4)
+                for item in items {
+                    if item is .F32 { value: v } { write_u32(mut w, std.f32.to_bits(v)) } else { fail .Type }
+                }
+            }
+            .F64 => {
+                w.buf.reserve_u8(n * 8)
+                for item in items {
+                    if item is .F64 { value: v } { write_u64(mut w, std.f64.to_bits(v)) } else { fail .Type }
+                }
+            }
+            _ => {
+                for item in items { write_value(mut w, s, elem, item, depth + 1)? }
+            }
+        }
         return
     }
     fail .Type
 }
 
-fn write_pod(mut w: Writer, s: Schemas, elem: u32, value: Value, depth: u64) -> bool fails { Error } {
-    if s.kind(elem) == .F32 && value is .F32s { items } { write_f32s(mut w, items, depth)?; return true }
-    if s.kind(elem) == .F64 && value is .F64s { items } { write_f64s(mut w, items, depth)?; return true }
-    if s.kind(elem) == .I32 && value is .I32s { items } { write_i32s(mut w, items, depth)?; return true }
-    if (s.kind(elem) == .I64 || s.kind(elem) == .Int) && value is .I64s { items } { write_i64s(mut w, items, depth)?; return true }
-    if s.kind(elem) == .U32 && value is .U32s { items } { write_u32s(mut w, items, depth)?; return true }
-    if (s.kind(elem) == .U64 || s.kind(elem) == .Uint) && value is .U64s { items } { write_u64s(mut w, items, depth)?; return true }
-    false
-}
-
-fn pod_count(mut w: Writer, n: u64, depth: u64) -> () fails { Error } {
-    if n > w.cap || n > 4294967295 { fail .Limit }
-    if n != 0 && depth >= MAX_DEPTH { fail .Limit }
-    write_u32(mut w, n.to_u32())
-}
-
 fn write_f32s(mut w: Writer, items: Vec<f32>, depth: u64) -> () fails { Error } {
-    pod_count(mut w, items.len(), depth)?
-    w.buf.reserve_u8(items.len() * 4)
-    let quads = items.len() / 4
-    loop (i: u64 = 0) {
-        if i >= quads { break }
-        let at = i * 4
-        let b0 = std.f32.to_bits(items[at]).to_u64()
-        let b1 = std.f32.to_bits(items[at + 1]).to_u64()
-        let b2 = std.f32.to_bits(items[at + 2]).to_u64()
-        let b3 = std.f32.to_bits(items[at + 3]).to_u64()
-        write_u64(mut w, b0 | (b1 << 32))
-        write_u64(mut w, b2 | (b3 << 32))
-        continue(i + 1)
-    }
-    loop (i: u64 = quads * 4) {
-        if i >= items.len() { break }
-        write_u32(mut w, std.f32.to_bits(items[i]))
-        continue(i + 1)
-    }
+    w.write_f32s(items, depth)?
 }
 
 fn write_f64s(mut w: Writer, items: Vec<f64>, depth: u64) -> () fails { Error } {
-    pod_count(mut w, items.len(), depth)?
-    w.buf.reserve_u8(items.len() * 8)
-    for n in items { write_u64(mut w, std.f64.to_bits(n)) }
+    w.write_f64s(items, depth)?
 }
 
 fn write_i32s(mut w: Writer, items: Vec<i32>, depth: u64) -> () fails { Error } {
-    pod_count(mut w, items.len(), depth)?
-    w.buf.reserve_u8(items.len() * 4)
-    let quads = items.len() / 4
-    loop (i: u64 = 0) {
-        if i >= quads { break }
-        let at = i * 4
-        let b0 = std.i32.cast_unsigned(items[at]).to_u64()
-        let b1 = std.i32.cast_unsigned(items[at + 1]).to_u64()
-        let b2 = std.i32.cast_unsigned(items[at + 2]).to_u64()
-        let b3 = std.i32.cast_unsigned(items[at + 3]).to_u64()
-        write_u64(mut w, b0 | (b1 << 32))
-        write_u64(mut w, b2 | (b3 << 32))
-        continue(i + 1)
-    }
-    loop (i: u64 = quads * 4) {
-        if i >= items.len() { break }
-        write_u32(mut w, std.i32.cast_unsigned(items[i]))
-        continue(i + 1)
-    }
+    w.write_i32s(items, depth)?
 }
 
 fn write_i64s(mut w: Writer, items: Vec<i64>, depth: u64) -> () fails { Error } {
-    pod_count(mut w, items.len(), depth)?
-    w.buf.reserve_u8(items.len() * 8)
-    for n in items { write_i64_raw(mut w, n) }
+    w.write_i64s(items, depth)?
 }
 
 fn write_u32s(mut w: Writer, items: Vec<u32>, depth: u64) -> () fails { Error } {
-    pod_count(mut w, items.len(), depth)?
-    w.buf.reserve_u8(items.len() * 4)
-    let quads = items.len() / 4
-    loop (i: u64 = 0) {
-        if i >= quads { break }
-        let at = i * 4
-        let b0 = items[at].to_u64()
-        let b1 = items[at + 1].to_u64()
-        let b2 = items[at + 2].to_u64()
-        let b3 = items[at + 3].to_u64()
-        write_u64(mut w, b0 | (b1 << 32))
-        write_u64(mut w, b2 | (b3 << 32))
-        continue(i + 1)
-    }
-    loop (i: u64 = quads * 4) {
-        if i >= items.len() { break }
-        write_u32(mut w, items[i])
-        continue(i + 1)
-    }
+    w.write_u32s(items, depth)?
 }
 
 fn write_u64s(mut w: Writer, items: Vec<u64>, depth: u64) -> () fails { Error } {
-    pod_count(mut w, items.len(), depth)?
-    w.buf.reserve_u8(items.len() * 8)
-    for n in items { write_u64(mut w, n) }
+    w.write_u64s(items, depth)?
 }
 
 fn write_dict(mut w: Writer, s: Schemas, elem: u32, value: Value, depth: u64) -> () fails { Error } {
     if value is .Dict { items } {
-        if items.len() > w.cap || items.len() > 4294967295 { fail .Limit }
-        let order: Vec<u64> = []
+        let n = items.len()
+        if n > w.cap || n > 4294967295 { fail .Limit }
+        if n == 0 { write_u32(mut w, 0); return }
+        let sorted = true
+        loop (i: u64 = 1) {
+            if i >= n { break }
+            if std.bytes.cmp(items[i - 1].key, items[i].key) == .Greater {
+                sorted = false
+                break
+            }
+            continue(i + 1)
+        }
+        write_u32(mut w, n.to_u32())
+        if sorted {
+            for entry in items {
+                write_prefixed(mut w, entry.key)?
+                write_value(mut w, s, elem, entry.value, depth + 1)?
+            }
+            return
+        }
+        let order = Vec.with_capacity<u64>(n)
         loop (i: u64 = 0) {
-            if i >= items.len() { break }
+            if i >= n { break }
             order.push(i)
             continue(i + 1)
         }
@@ -245,7 +264,6 @@ fn write_dict(mut w: Writer, s: Schemas, elem: u32, value: Value, depth: u64) ->
                 if a < b { .Less } else if a > b { .Greater } else { .Equal }
             } else { ord }
         }
-        write_u32(mut w, items.len().to_u32())
         for index in order {
             write_prefixed(mut w, items[index].key)?
             write_value(mut w, s, elem, items[index].value, depth + 1)?
@@ -262,22 +280,23 @@ pub fn take_field(fields: Vec<FieldValue>, name: str) -> Value fails { Error } {
     fail .Type
 }
 
-fn write_struct(mut w: Writer, s: Schemas, id: u32, value: Value, depth: u64) -> () fails { Error } {
+fn write_struct(mut w: Writer, s: Schemas, at: u32, n: u32, value: Value, depth: u64) -> () fails { Error } {
     if value is .Structure { fields } {
-        let n = s.field_count(id)
+        let base = at.to_u64()
+        let flen = fields.len()
         loop (i: u32 = 0) {
             if i >= n { break }
-            let schema_id = s.field_schema(id, i)
-            let spec_name = s.field_name(id, i)
+            let f = s.fields[base + i.to_u64()]
             let wrote = false
-            if i.to_u64() < fields.len() && fields[i.to_u64()].name == spec_name {
-                write_value(mut w, s, schema_id, fields[i.to_u64()].value, depth + 1)?
+            let iu = i.to_u64()
+            if iu < flen && fields[iu].name == f.name {
+                write_value(mut w, s, f.schema, fields[iu].value, depth + 1)?
                 wrote = true
             } else {
                 loop (j: u64 = 0) {
-                    if j >= fields.len() { break }
-                    if fields[j].name == spec_name {
-                        write_value(mut w, s, schema_id, fields[j].value, depth + 1)?
+                    if j >= flen { break }
+                    if fields[j].name == f.name {
+                        write_value(mut w, s, f.schema, fields[j].value, depth + 1)?
                         wrote = true
                         break
                     }
@@ -294,7 +313,8 @@ fn write_struct(mut w: Writer, s: Schemas, id: u32, value: Value, depth: u64) ->
 
 fn read_value(mut c: Cursor, s: Schemas, id: u32, depth: u64) -> Value fails { Error } {
     if depth > MAX_DEPTH { fail .Limit }
-    match s.kind(id) {
+    let node = s.nodes[id.to_u64()]
+    match node.kind {
         .Bool => Value.Bool { value: read_bool(mut c)? }
         .I8 => Value.Int { value: read_i8(mut c)?.to_i64() }
         .I16 => Value.Int { value: read_i16(mut c)?.to_i64() }
@@ -312,11 +332,11 @@ fn read_value(mut c: Cursor, s: Schemas, id: u32, depth: u64) -> Value fails { E
         .Opt => {
             let tag = read_u8(mut c)?
             if tag > 1 { fail .Type }
-            if tag == 0 { Value.None } else { read_value(mut c, s, s.child(id), depth + 1)? }
+            if tag == 0 { Value.None } else { read_value(mut c, s, node.child, depth + 1)? }
         }
-        .List => read_list(mut c, s, s.child(id), depth)?
-        .Dict => read_dict(mut c, s, s.child(id), depth)?
-        .Structure => read_struct(mut c, s, id, depth)?
+        .List => read_list(mut c, s, node.child, depth)?
+        .Dict => read_dict(mut c, s, node.child, depth)?
+        .Structure => read_struct(mut c, s, node.fields_at, node.fields_n, depth)?
     }
 }
 
@@ -328,7 +348,8 @@ fn read_tensors(mut c: Cursor) -> Value fails { Error } {
 }
 
 fn read_list(mut c: Cursor, s: Schemas, elem: u32, depth: u64) -> Value fails { Error } {
-    match s.kind(elem) {
+    let elem_node = s.nodes[elem.to_u64()]
+    match elem_node.kind {
         .F32 => return read_f32_list(mut c, depth)?
         .F64 => return read_f64_list(mut c, depth)?
         .I32 => return read_i32_list(mut c, depth)?
@@ -339,9 +360,76 @@ fn read_list(mut c: Cursor, s: Schemas, elem: u32, depth: u64) -> Value fails { 
             let count = list_header(mut c, 1)?
             return Value.Bytes { data: read_raw(mut c, count.to_u64())? }
         }
+        .Str => {
+            let count = list_header(mut c, 4)?
+            if count != 0 && depth >= MAX_DEPTH { fail .Limit }
+            let items = Vec.with_capacity<Value>(count.to_u64())
+            loop (i: u32 = 0) {
+                if i >= count { break }
+                items.push(Value.Str { text: read_str(mut c)? })
+                continue(i + 1)
+            }
+            return Value.List { items: items }
+        }
+        .Bytes => {
+            let count = list_header(mut c, 4)?
+            if count != 0 && depth >= MAX_DEPTH { fail .Limit }
+            let items = Vec.with_capacity<Value>(count.to_u64())
+            loop (i: u32 = 0) {
+                if i >= count { break }
+                items.push(Value.Bytes { data: read_bytes(mut c)? })
+                continue(i + 1)
+            }
+            return Value.List { items: items }
+        }
+        .Bool => {
+            let count = list_header(mut c, 1)?
+            if count != 0 && depth >= MAX_DEPTH { fail .Limit }
+            let items = Vec.with_capacity<Value>(count.to_u64())
+            loop (i: u32 = 0) {
+                if i >= count { break }
+                items.push(Value.Bool { value: read_bool(mut c)? })
+                continue(i + 1)
+            }
+            return Value.List { items: items }
+        }
+        .I8 => {
+            let count = list_header(mut c, 1)?
+            if count != 0 && depth >= MAX_DEPTH { fail .Limit }
+            let items = Vec.with_capacity<Value>(count.to_u64())
+            loop (i: u32 = 0) {
+                if i >= count { break }
+                items.push(Value.Int { value: read_i8(mut c)?.to_i64() })
+                continue(i + 1)
+            }
+            return Value.List { items: items }
+        }
+        .I16 => {
+            let count = list_header(mut c, 2)?
+            if count != 0 && depth >= MAX_DEPTH { fail .Limit }
+            let items = Vec.with_capacity<Value>(count.to_u64())
+            loop (i: u32 = 0) {
+                if i >= count { break }
+                items.push(Value.Int { value: read_i16(mut c)?.to_i64() })
+                continue(i + 1)
+            }
+            return Value.List { items: items }
+        }
+        .U16 => {
+            let count = list_header(mut c, 2)?
+            if count != 0 && depth >= MAX_DEPTH { fail .Limit }
+            let items = Vec.with_capacity<Value>(count.to_u64())
+            loop (i: u32 = 0) {
+                if i >= count { break }
+                items.push(Value.Uint { value: read_u16(mut c)?.to_u64() })
+                continue(i + 1)
+            }
+            return Value.List { items: items }
+        }
         _ => {}
     }
-    let count = list_header(mut c, s.min_size(elem)?)?
+    if !elem_node.min_size_ok { fail .Limit }
+    let count = list_header(mut c, elem_node.min_size)?
     let items = Vec.with_capacity<Value>(count.to_u64())
     loop (i: u32 = 0) {
         if i >= count { break }
@@ -352,139 +440,27 @@ fn read_list(mut c: Cursor, s: Schemas, elem: u32, depth: u64) -> Value fails { 
 }
 
 fn read_f32_list(mut c: Cursor, depth: u64) -> Value fails { Error } {
-    let count = list_header(mut c, 4)?
-    if count != 0 && depth >= MAX_DEPTH { fail .Limit }
-    let nbytes = count.to_u64() * 4
-    if nbytes > c.buf.len() - c.i { fail .Eof }
-    let items = Vec.with_capacity<f32>(count.to_u64())
-    // Four f32 values are two little-endian u64 loads. The byte length was checked once.
-    let start = c.i
-    let quads = count / 4
-    loop (i: u32 = 0) {
-        if i >= quads { break }
-        let at = start + i.to_u64() * 16
-        let w0 = load_u64(c.buf, at)
-        let w1 = load_u64(c.buf, at + 8)
-        items.push(std.f32.from_bits((w0 & 4294967295).to_u32()))
-        items.push(std.f32.from_bits((w0 >> 32).to_u32()))
-        items.push(std.f32.from_bits((w1 & 4294967295).to_u32()))
-        items.push(std.f32.from_bits((w1 >> 32).to_u32()))
-        continue(i + 1)
-    }
-    let done = quads * 4
-    loop (i: u32 = done) {
-        if i >= count { break }
-        items.push(std.f32.from_bits(load_u32(c.buf, start + i.to_u64() * 4)))
-        continue(i + 1)
-    }
-    c.i = start + nbytes
-    Value.F32s { items: items }
+    Value.F32s { items: c.read_f32s(depth)? }
 }
 
 fn read_f64_list(mut c: Cursor, depth: u64) -> Value fails { Error } {
-    let count = list_header(mut c, 8)?
-    if count != 0 && depth >= MAX_DEPTH { fail .Limit }
-    let nbytes = count.to_u64() * 8
-    if nbytes > c.buf.len() - c.i { fail .Eof }
-    let items = Vec.with_capacity<f64>(count.to_u64())
-    let start = c.i
-    loop (i: u32 = 0) {
-        if i >= count { break }
-        items.push(std.f64.from_bits(load_u64(c.buf, start + i.to_u64() * 8)))
-        continue(i + 1)
-    }
-    c.i = start + nbytes
-    Value.F64s { items: items }
+    Value.F64s { items: c.read_f64s(depth)? }
 }
 
 fn read_i32_list(mut c: Cursor, depth: u64) -> Value fails { Error } {
-    let count = list_header(mut c, 4)?
-    if count != 0 && depth >= MAX_DEPTH { fail .Limit }
-    let nbytes = count.to_u64() * 4
-    if nbytes > c.buf.len() - c.i { fail .Eof }
-    let items = Vec.with_capacity<i32>(count.to_u64())
-    let start = c.i
-    let quads = count / 4
-    loop (i: u32 = 0) {
-        if i >= quads { break }
-        let at = start + i.to_u64() * 16
-        let w0 = load_u64(c.buf, at)
-        let w1 = load_u64(c.buf, at + 8)
-        items.push(std.u32.cast_signed((w0 & 4294967295).to_u32()))
-        items.push(std.u32.cast_signed((w0 >> 32).to_u32()))
-        items.push(std.u32.cast_signed((w1 & 4294967295).to_u32()))
-        items.push(std.u32.cast_signed((w1 >> 32).to_u32()))
-        continue(i + 1)
-    }
-    let done = quads * 4
-    loop (i: u32 = done) {
-        if i >= count { break }
-        items.push(std.u32.cast_signed(load_u32(c.buf, start + i.to_u64() * 4)))
-        continue(i + 1)
-    }
-    c.i = start + nbytes
-    Value.I32s { items: items }
+    Value.I32s { items: c.read_i32s(depth)? }
 }
 
 fn read_i64_list(mut c: Cursor, depth: u64) -> Value fails { Error } {
-    let count = list_header(mut c, 8)?
-    if count != 0 && depth >= MAX_DEPTH { fail .Limit }
-    let nbytes = count.to_u64() * 8
-    if nbytes > c.buf.len() - c.i { fail .Eof }
-    let items = Vec.with_capacity<i64>(count.to_u64())
-    let start = c.i
-    loop (i: u32 = 0) {
-        if i >= count { break }
-        items.push(std.u64.cast_signed(load_u64(c.buf, start + i.to_u64() * 8)))
-        continue(i + 1)
-    }
-    c.i = start + nbytes
-    Value.I64s { items: items }
+    Value.I64s { items: c.read_i64s(depth)? }
 }
 
 fn read_u32_list(mut c: Cursor, depth: u64) -> Value fails { Error } {
-    let count = list_header(mut c, 4)?
-    if count != 0 && depth >= MAX_DEPTH { fail .Limit }
-    let nbytes = count.to_u64() * 4
-    if nbytes > c.buf.len() - c.i { fail .Eof }
-    let items = Vec.with_capacity<u32>(count.to_u64())
-    let start = c.i
-    let quads = count / 4
-    loop (i: u32 = 0) {
-        if i >= quads { break }
-        let at = start + i.to_u64() * 16
-        let w0 = load_u64(c.buf, at)
-        let w1 = load_u64(c.buf, at + 8)
-        items.push((w0 & 4294967295).to_u32())
-        items.push((w0 >> 32).to_u32())
-        items.push((w1 & 4294967295).to_u32())
-        items.push((w1 >> 32).to_u32())
-        continue(i + 1)
-    }
-    let done = quads * 4
-    loop (i: u32 = done) {
-        if i >= count { break }
-        items.push(load_u32(c.buf, start + i.to_u64() * 4))
-        continue(i + 1)
-    }
-    c.i = start + nbytes
-    Value.U32s { items: items }
+    Value.U32s { items: c.read_u32s(depth)? }
 }
 
 fn read_u64_list(mut c: Cursor, depth: u64) -> Value fails { Error } {
-    let count = list_header(mut c, 8)?
-    if count != 0 && depth >= MAX_DEPTH { fail .Limit }
-    let nbytes = count.to_u64() * 8
-    if nbytes > c.buf.len() - c.i { fail .Eof }
-    let items = Vec.with_capacity<u64>(count.to_u64())
-    let start = c.i
-    loop (i: u32 = 0) {
-        if i >= count { break }
-        items.push(load_u64(c.buf, start + i.to_u64() * 8))
-        continue(i + 1)
-    }
-    c.i = start + nbytes
-    Value.U64s { items: items }
+    Value.U64s { items: c.read_u64s(depth)? }
 }
 
 fn read_dict(mut c: Cursor, s: Schemas, elem: u32, depth: u64) -> Value fails { Error } {
@@ -510,13 +486,13 @@ fn read_dict(mut c: Cursor, s: Schemas, elem: u32, depth: u64) -> Value fails { 
     Value.Dict { items: items }
 }
 
-fn read_struct(mut c: Cursor, s: Schemas, id: u32, depth: u64) -> Value fails { Error } {
-    let n = s.field_count(id)
+fn read_struct(mut c: Cursor, s: Schemas, at: u32, n: u32, depth: u64) -> Value fails { Error } {
     let fields = Vec.with_capacity<FieldValue>(n.to_u64())
+    let base = at.to_u64()
     loop (i: u32 = 0) {
         if i >= n { break }
-        let f = s.field_at(id, i)
-        fields.push(FieldValue { name: f.name, value: read_value(mut c, s, f.schema, depth + 1)? })
+        let f = s.fields[base + i.to_u64()]
+        fields.push(FieldValue { name: f.name.clone(), value: read_value(mut c, s, f.schema, depth + 1)? })
         continue(i + 1)
     }
     Value.Structure { fields: fields }

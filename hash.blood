@@ -36,19 +36,19 @@ fn kind_token(kind: Kind) -> str {
     }
 }
 
-fn hash_node(s: Schemas, h: u64, id: u32) -> u64 fails { Error } {
+fn hash_node(s: Schemas, h: u64, id: u32) -> u64 {
     let node = s.nodes[id.to_u64()]
     match node.kind {
         .List => {
-            let hashed = hash_node(s, mix(h, "list<"), node.child)?
+            let hashed = hash_node(s, mix(h, "list<"), node.child)
             return mix(hashed, ">")
         }
         .Opt => {
-            let hashed = hash_node(s, mix(h, "opt<"), node.child)?
+            let hashed = hash_node(s, mix(h, "opt<"), node.child)
             return mix(hashed, ">")
         }
         .Dict => {
-            let hashed = hash_node(s, mix(h, "dict<str,"), node.child)?
+            let hashed = hash_node(s, mix(h, "dict<str,"), node.child)
             return mix(hashed, ">")
         }
         .Structure => {
@@ -59,7 +59,7 @@ fn hash_node(s: Schemas, h: u64, id: u32) -> u64 fails { Error } {
                 if i >= n { break cur }
                 let f = s.fields[(at + i).to_u64()]
                 let named = mix(mix(cur, f.name), ":")
-                let hashed = hash_node(s, named, f.schema)?
+                let hashed = hash_node(s, named, f.schema)
                 continue(i + 1, mix(hashed, ","))
             }
             mix(folded, "}")
@@ -69,7 +69,8 @@ fn hash_node(s: Schemas, h: u64, id: u32) -> u64 fails { Error } {
 }
 
 pub fn type_hash(s: Schemas, id: u32) -> u64 fails { Error } {
-    hash_node(s, FNV_OFFSET, id)?
+    if id.to_u64() >= s.nodes.len() { fail .Schema }
+    s.nodes[id.to_u64()].hash
 }
 
 test "point hash" {
